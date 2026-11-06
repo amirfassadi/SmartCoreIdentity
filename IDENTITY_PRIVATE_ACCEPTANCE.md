@@ -114,3 +114,14 @@ No real delivery is used. Kavenegar and all real SMS/provider activity remain di
 
 Private VPS testing proves only a private Development/Testing operating path. It
 does not authorize public users, canonical merges or real-user deployment.
+
+## Repository handoff
+
+Documentation commit prepared locally:
+
+- `2684043` — `docs: record private VPS acceptance preparation`
+
+The origin branch was not updated because this environment has no authorized GitHub
+credential/credential prompt. The local review branch therefore differs from
+origin/PR head until a credentialed push succeeds. PR #8 remains Draft at source
+`619c7583f94597a5f662704c981ec5d7ebf69816` and still has no real VPS acceptance result.
