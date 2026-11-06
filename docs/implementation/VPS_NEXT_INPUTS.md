@@ -41,3 +41,19 @@ Before VPS access, [LOCAL_PREFLIGHT.md](LOCAL_PREFLIGHT.md) documents the isolat
 local runner and its verified native PostgreSQL/Chromium execution.
 The code/test workflow can continue without a purchased domain. These inputs block
 real-host rollout/provider activation; they do not certify or replace code acceptance.
+
+## Current local status (2026-11-06)
+
+The review checkout is synchronized with branch `codex/unified-identity-ui` at
+`619c7583f94597a5f662704c981ec5d7ebf69816`, and PR #8 remains an open Draft.
+The six current workflows for that SHA passed, including browser B1/B2/B3, local
+preflight, persistent private workspace and the Debian 12/Ubuntu private VPS
+bundle.
+
+No authorized SSH configuration is available in the current environment. Do not
+attempt the historical host values as facts or reuse credentials. The operator
+must supply an authorized private-shell session before the committed read-only
+inventory is run.
+
+The exact private acceptance state and evidence are recorded in
+[IDENTITY_PRIVATE_ACCEPTANCE.md](../../IDENTITY_PRIVATE_ACCEPTANCE.md).

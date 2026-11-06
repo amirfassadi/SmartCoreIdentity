@@ -62,6 +62,17 @@ For investigation inspect non-secret `workflow_jobs` status: `recovery_needed`, 
 
 Production startup intentionally fails. Before removing that guard, complete reset, delivery, recovery, Session/BFF, native concurrency/crash tests, secret management, least-privilege roles, HTTPS, external audit and restore/reconciliation gates in the baseline. Deployment destination and provider credentials have not been supplied.
 
+## Private VPS acceptance status
+
+Before any real host action, use
+[IDENTITY_PRIVATE_ACCEPTANCE.md](../../IDENTITY_PRIVATE_ACCEPTANCE.md) and
+[PRIVATE_VPS_BUNDLE.md](PRIVATE_VPS_BUNDLE.md). Start with the committed read-only
+inventory, verify the exact bundle source/checksum, refuse occupied ports or
+unconfirmed target compatibility, and use only loopback plus an SSH tunnel.
+Do not enable public ingress, real delivery, Production startup or operator
+diagnostics. The owner browser acceptance and hosted restart state remain pending
+until an authorized VPS operator session exists.
+
 ## Complete a pending test registration
 
 After the initial proof expires or provisioning cannot finish, start a fresh contact verification using the same contact and a fresh binding/key. Verify its code. A proven conflict returns 409 CONTACT_UNAVAILABLE with RequestSetup for PendingCredential or SignIn for Ready. The new attempt's password is discarded.
