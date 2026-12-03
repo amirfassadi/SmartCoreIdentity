@@ -202,8 +202,20 @@ internal static class PasswordResetChecks
             "one-hour cooldown migration replays safely");
         var timingFixture=await Ready();
         var timings=new Dictionary<string,List<double>>();
+        var serviceTimings=new Dictionary<string,List<ResetTimingSample>>();
         async Task<T> Measure<T>(string label,Func<Task<T>> work)
-        {var watch=Stopwatch.StartNew();var result=await work();if(!timings.ContainsKey(label))timings[label]=[];timings[label].Add(watch.Elapsed.TotalMilliseconds);return result;}
+        {
+            ResetTimingSample? serviceSample=null;
+            using var diagnostics=ResetResponseTiming.Diagnostics(sample=>serviceSample=sample);
+            var watch=Stopwatch.StartNew();
+            var result=await work();
+            if(serviceSample is null)throw new Exception("Reset timing diagnostic sample was not captured");
+            if(!timings.ContainsKey(label))timings[label]=[];
+            if(!serviceTimings.ContainsKey(label))serviceTimings[label]=[];
+            timings[label].Add(watch.Elapsed.TotalMilliseconds);
+            serviceTimings[label].Add(serviceSample);
+            return result;
+        }
         for(var sample=0;sample<12;sample++)
         {
             advance(TimeSpan.FromMinutes(16));
@@ -218,6 +230,16 @@ internal static class PasswordResetChecks
                 await Measure(item.Item1,async()=>{await Denied(async()=>{await complete.Accept(client,wrong with {ChallengeId=item.Item2.ChallengeId});});return true;});
         }
         static double Quantile(List<double> values,double fraction)=>values.Order().ElementAt((int)Math.Ceiling(values.Count*fraction)-1);
+        Console.WriteLine("RESET TIMING SERVICE: "+JsonSerializer.Serialize(timings.ToDictionary(p=>p.Key,p=>new {n=p.Value.Count,p50=Quantile(p.Value,.5),p90=Quantile(p.Value,.9),max=p.Value.Max()})));
+        Console.WriteLine("RESET TIMING WORK: "+JsonSerializer.Serialize(serviceTimings.ToDictionary(p=>p.Key,p=>new
+        {
+            n=p.Value.Count,
+            workMax=p.Value.Max(sample=>sample.WorkMilliseconds),
+            workP90=Quantile(p.Value.Select(sample=>sample.WorkMilliseconds).ToList(),.9),
+            totalMax=p.Value.Max(sample=>sample.TotalMilliseconds),
+            deadlineMax=p.Value.Max(sample=>sample.DeadlineMilliseconds),
+            overruns=p.Value.Count(sample=>sample.WorkMilliseconds>sample.DeadlineMilliseconds)
+        })));
         foreach(var endpoint in new[]{"initiation","completion"})
         {
             var groups=timings.Where(p=>p.Key.StartsWith(endpoint,StringComparison.Ordinal)).ToArray();
@@ -226,7 +248,6 @@ internal static class PasswordResetChecks
                 && medians.Max()-medians.Min()<35 && tails.Max()-tails.Min()<60,
                 endpoint+" real/decoy/suppressed timing acceptance meets common deadline and distribution bounds");
         }
-        Console.WriteLine("RESET TIMING SERVICE: "+JsonSerializer.Serialize(timings.ToDictionary(p=>p.Key,p=>new {n=p.Value.Count,p50=Quantile(p.Value,.5),p90=Quantile(p.Value,.9),max=p.Value.Max()})));
         var failureOverruns=0;var successOverruns=0;
         using(var listener=new MeterListener())
         {
