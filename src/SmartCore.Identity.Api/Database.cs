@@ -40,7 +40,7 @@ public sealed class Database(string connectionString) : IAsyncDisposable
                    r.rolsuper,r.rolcreatedb,r.rolcreaterole,
                    has_database_privilege(current_user,current_database(),'CREATE') AS database_create,
                    has_schema_privilege(current_user,'public','CREATE') AS schema_create,
-                   EXISTS(SELECT 1 FROM schema_versions WHERE version=14) AS restricted_runtime_ready,
+                   EXISTS(SELECT 1 FROM schema_versions WHERE version=16) AS restricted_runtime_ready,
                    CASE WHEN EXISTS(SELECT 1 FROM pg_roles WHERE rolname='smartcore_identity_migrator')
                         THEN pg_has_role(current_user,'smartcore_identity_migrator','MEMBER') ELSE true END AS migration_member
             FROM pg_roles r WHERE r.rolname=current_user

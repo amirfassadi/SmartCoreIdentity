@@ -25,6 +25,8 @@ public sealed class BffStore(string connectionString):IAsyncDisposable
             if(!logout)await c.Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"bff-database","005_logout_completion.sql"),cancellation));
             var permissions=(await c.One("SELECT EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=6) AS present"))!.Get<bool>("present");
             if(!permissions)await c.Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"bff-database","006_runtime_privileges.sql"),cancellation));
+            var protectedPermissions=(await c.One("SELECT EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=7) AS present"))!.Get<bool>("present");
+            if(!protectedPermissions)await c.Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"bff-database","007_protected_runtime_privileges.sql"),cancellation));
         }
         finally {await c.Execute("SELECT pg_advisory_unlock(640902)");}
     }
@@ -36,7 +38,7 @@ public sealed class BffStore(string connectionString):IAsyncDisposable
         var standard=await One(c,"""
             SELECT has_database_privilege(current_user,current_database(),'CREATE') AS database_create,
                    has_schema_privilege(current_user,'public','CREATE') AS schema_create,
-                   EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=6) AS schema_ready
+                   EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=7) AS schema_ready
             """,cancellation);
         if(standard is null || standard.Get<bool>("database_create") || standard.Get<bool>("schema_create")
             || !standard.Get<bool>("schema_ready"))
