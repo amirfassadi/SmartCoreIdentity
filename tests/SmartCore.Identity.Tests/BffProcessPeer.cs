@@ -11,7 +11,7 @@ internal static class BffProcessPeer
     public static async Task Run()
     {
         var config=JsonSerializer.Deserialize<BffPeerConfig>((await Console.In.ReadLineAsync())!)!;
-        await using var store=new BffStore(config.Connection);await store.Migrate();
+        await using var store=new BffStore(config.Connection);await store.EnsureRuntimeReady();
         using var http=new IdentityRefreshHttp(new Uri(config.Origin),config.Key,config.ReceiptKey,true);
         var core=new BffRefresh(store,new Secrets(config.MacKey,config.MaterialKey),new FixedClock(config.Now),http,probe:new PauseProbe(config.Pause));
         Console.WriteLine("READY");
@@ -42,8 +42,11 @@ internal static class BffProcessPeer
         private Peer(Process process){this.process=process;stderr=process.StandardError.ReadToEndAsync();}
         public static async Task<Peer> Start(BffPeerConfig config)
         {
-            var start=new ProcessStartInfo("dotnet"){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
-            start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);start.ArgumentList.Add("--bff-process-peer");
+            var executable=Environment.ProcessPath??throw new InvalidOperationException("The test process path is unavailable");
+            var start=new ProcessStartInfo(executable){RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,UseShellExecute=false};
+            if(string.Equals(Path.GetFileNameWithoutExtension(executable),"dotnet",StringComparison.OrdinalIgnoreCase))
+                start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+            start.ArgumentList.Add("--bff-process-peer");
             var peer=new Peer(Process.Start(start)??throw new Exception("Could not start BFF peer"));
             try
             {

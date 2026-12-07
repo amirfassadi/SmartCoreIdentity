@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
@@ -5,25 +6,117 @@ using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 using SmartCore.Identity;
 
+static byte[] DecodeGrowthSourceKey(string value)
+{
+    var bytes=Convert.FromBase64String(value.Replace('-','+').Replace('_','/')+"=");
+    if(bytes.Length!=32) throw new InvalidOperationException("Growth attribution source key must be 32 bytes.");
+    return bytes;
+}
+
+static byte[]? TryDecodeSecret(string? value)
+{
+    if(string.IsNullOrEmpty(value)) return null;
+    try
+    {
+        var normalized=value.Replace('-','+').Replace('_','/');
+        normalized=normalized.TrimEnd('=');
+        normalized+=new string('=',(4-normalized.Length%4)%4);
+        return Convert.FromBase64String(normalized);
+    }
+    catch(FormatException) { return null; }
+}
+
 var builder=WebApplication.CreateBuilder(args);
 var connection=builder.Configuration.GetConnectionString("Identity") ?? throw new InvalidOperationException("ConnectionStrings__Identity is required.");
-builder.Services.AddSingleton(new Database(connection));
 if(args.Contains("--migrate"))
 {
-    await using var migrationDb=new Database(connection);
+    var migrationConnection=builder.Configuration.GetConnectionString("IdentityMigration")
+        ?? throw new InvalidOperationException("ConnectionStrings__IdentityMigration is required for migrations.");
+    if(!builder.Environment.IsDevelopment())
+        Database.RequireSeparateMigrationPrincipal(connection,migrationConnection);
+    await using var migrationDb=new Database(migrationConnection);
     await migrationDb.Migrate();
     return;
 }
-// This delivery has a deliberately enforced test-only launch boundary.
+builder.Services.AddSingleton(new Database(connection));
+var authenticationEnabled=builder.Configuration.GetValue("Identity:AuthenticationEnabled",false);
 if(!builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing"))
     throw new InvalidOperationException("Public deployment is disabled until delivery, recovery, session and release gates are implemented.");
 builder.WebHost.ConfigureKestrel(options=>options.Limits.MaxRequestBodySize=16384);
 builder.Services.AddSingleton(new Secrets(builder.Configuration["Identity:MacKey"] ?? "",builder.Configuration["Identity:MaterialKey"] ?? ""));
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<RegistrationService>();
-builder.Services.AddSingleton<Provisioning>();
+var growthDeliveryEnabled=builder.Configuration.GetValue("Identity:GrowthAttributionDeliveryEnabled",false);
+Guid? growthPlatformId=null;
+byte[]? growthSourceKey=null;
+Uri? growthEventsOrigin=null;
+if(growthDeliveryEnabled)
+{
+    if(!Guid.TryParse(builder.Configuration["Identity:GrowthPlatformId"],out var parsedPlatformId)
+        || parsedPlatformId==Guid.Empty
+        || !Uri.TryCreate(builder.Configuration["Identity:GrowthEventsOrigin"],UriKind.Absolute,out growthEventsOrigin)
+        || !System.Text.RegularExpressions.Regex.IsMatch(builder.Configuration["Identity:GrowthSourceKey"] ?? "",@"\A[A-Za-z0-9_-]{43}\z"))
+        throw new InvalidOperationException("Growth attribution delivery requires a platform id, private origin and dedicated source key.");
+    growthPlatformId=parsedPlatformId;
+    growthSourceKey=DecodeGrowthSourceKey(builder.Configuration["Identity:GrowthSourceKey"]!);
+    var protectedKeys=new[]
+    {
+        builder.Configuration["Identity:MacKey"],
+        builder.Configuration["Identity:MaterialKey"],
+        builder.Configuration["Identity:AccessSigningKey"],
+        builder.Configuration["Identity:RefreshReceiptKey"],
+        builder.Configuration["Identity:InvitationProofServiceKey"],
+        builder.Configuration["Identity:OwnerProvisioningKey"],
+    };
+    if(protectedKeys.Where(value=>value is not null).Select(TryDecodeSecret).Any(value=>value is not null&&value.SequenceEqual(growthSourceKey!))
+        || Encoding.UTF8.GetBytes(builder.Configuration["Identity:BffClientKey"] ?? "").SequenceEqual(growthSourceKey!))
+        throw new InvalidOperationException("Growth attribution source key must be distinct from Identity secrets.");
+    builder.Services.AddHttpClient("GrowthEvents",client=>client.Timeout=TimeSpan.FromSeconds(5))
+        .ConfigurePrimaryHttpMessageHandler(()=>new SocketsHttpHandler { AllowAutoRedirect=false });
+    builder.Services.AddSingleton(sp=>new IdentityGrowthAttributionDelivery(
+        sp.GetRequiredService<Database>(),
+        sp.GetRequiredService<IHttpClientFactory>().CreateClient("GrowthEvents"),
+        growthEventsOrigin!,
+        growthSourceKey!,
+        growthPlatformId.Value,
+        sp.GetRequiredService<Secrets>()));
+    if(builder.Configuration.GetValue("Identity:GrowthAttributionWorkerEnabled",true))
+        builder.Services.AddHostedService<IdentityGrowthAttributionWorker>();
+}
+builder.Services.AddSingleton(sp=>new RegistrationService(
+    sp.GetRequiredService<Database>(),
+    sp.GetRequiredService<Secrets>(),
+    sp.GetRequiredService<TimeProvider>(),
+    growthPlatformId));
+builder.Services.AddSingleton(sp=>new Provisioning(
+    sp.GetRequiredService<Database>(),
+    sp.GetRequiredService<Secrets>(),
+    sp.GetRequiredService<TimeProvider>(),
+    growthPlatformId));
 builder.Services.AddSingleton<RegistrationSetupService>();
-var authenticationEnabled=builder.Configuration.GetValue("Identity:AuthenticationEnabled",false);
+var invitationProofEnabled=builder.Configuration.GetValue("Identity:InvitationContactProofEnabled",false);
+var invitationProofServiceKey=builder.Configuration["Identity:InvitationProofServiceKey"];
+if(invitationProofEnabled)
+{
+    if((!builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing"))
+        || !authenticationEnabled || invitationProofServiceKey is null
+        || !System.Text.RegularExpressions.Regex.IsMatch(invitationProofServiceKey,@"\A[A-Za-z0-9_-]{43}\z"))
+        throw new InvalidOperationException("Invitation contact proof requires authenticated Development/Testing configuration.");
+    var proofKeyBytes=InvitationContactProofs.DecodeServiceKey(invitationProofServiceKey);
+    if(invitationProofServiceKey==builder.Configuration["Identity:BffClientKey"]
+        || proofKeyBytes.SequenceEqual(Convert.FromBase64String(builder.Configuration["Identity:AccessSigningKey"] ?? ""))
+        || proofKeyBytes.SequenceEqual(Convert.FromBase64String(builder.Configuration["Identity:MacKey"] ?? ""))
+        || proofKeyBytes.SequenceEqual(Convert.FromBase64String(builder.Configuration["Identity:MaterialKey"] ?? "")))
+        throw new InvalidOperationException("Invitation proof service key must be distinct from all Identity keys.");
+}
+var ownerProvisioningEnabled=builder.Configuration.GetValue("Identity:OwnerProvisioningEnabled",false);
+var ownerProvisioningKey=builder.Configuration["Identity:OwnerProvisioningKey"];
+if(ownerProvisioningEnabled)
+{
+    if((!builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("Testing"))
+        || !authenticationEnabled || ownerProvisioningKey is not {Length:>=32})
+        throw new InvalidOperationException("Private owner-readiness configuration is required in Development/Testing.");
+    builder.Services.AddSingleton<OwnerProvisioningReadiness>();
+}
 var passwordChangeEnabled=builder.Configuration.GetValue("Identity:PasswordChangeEnabled",false);
 var recoveryEnrollmentEnabled=builder.Configuration.GetValue("Identity:RecoveryEnrollmentEnabled",false);
 if(recoveryEnrollmentEnabled && !passwordChangeEnabled) throw new InvalidOperationException("Recovery enrollment requires password-change recovery.");
@@ -43,8 +136,11 @@ if(authenticationEnabled)
         throw new InvalidOperationException("Access signing key must be distinct from MAC/material keys.");
     builder.Services.AddSingleton<IAuthenticationIssuanceGate,PostgresAuthenticationIssuanceGate>();
     builder.Services.AddSingleton(c=>new AccessTokens(signingKey,c.GetRequiredService<TimeProvider>()));
-    builder.Services.AddSingleton<AuthenticationService>();
+    builder.Services.AddSingleton(c=>new AuthenticationService(
+        c.GetRequiredService<Database>(),c.GetRequiredService<Secrets>(),c.GetRequiredService<TimeProvider>(),
+        c.GetRequiredService<IAuthenticationIssuanceGate>(),c.GetRequiredService<AccessTokens>()));
     builder.Services.AddSingleton<AuthenticationAdmission>();
+    if(invitationProofEnabled) builder.Services.AddSingleton<InvitationContactProofs>();
     if(passwordChangeEnabled)
     {
         if(!builder.Environment.IsDevelopment()) throw new InvalidOperationException("Password recovery adapter is Development-only.");
@@ -78,6 +174,8 @@ builder.Services.AddRateLimiter(options=>
         _=>new FixedWindowRateLimiterOptions {PermitLimit=12000,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));
 });
 var app=builder.Build();
+if(builder.Environment.IsEnvironment("Testing"))
+    await app.Services.GetRequiredService<Database>().EnsureRuntimeReady();
 app.Use(async(context,next)=>
 {
     var diagnosticStarted=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -127,38 +225,63 @@ app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));
 app.MapGet("/health/ready",async(Database db)=>
 {
     await using var c=await db.Source.OpenConnectionAsync();
-    var row=await c.One("SELECT version FROM schema_versions WHERE version=@version",("version",authenticationEnabled?11:2));
+    var requiredVersion=growthDeliveryEnabled||authenticationEnabled?14:2;
+    var row=await c.One("SELECT version FROM schema_versions WHERE version=@version",("version",requiredVersion));
     return row is null ? Results.StatusCode(503) : Results.Ok(new {status="ready",scope=authenticationEnabled?"internal-authentication":"internal-registration"});
 });
-app.MapPost("/auth/register",async(HttpRequest http,RegistrationService service)=>
+if(ownerProvisioningEnabled)
 {
-    var body=await Read<StartRegistration>(http);
-    var result=await service.Start(body,http.Headers["Idempotency-Key"].ToString());
-    return Results.Json(result,statusCode:202);
-}).RequireRateLimiting("registration");
-app.MapPost("/auth/register/setup",async(HttpRequest http,RegistrationSetupService service)=>
-    Results.Json(await service.Request(await Read<VerifyRegistration>(http)),statusCode:202)).RequireRateLimiting("registration");
-app.MapPost("/auth/register/complete",async(HttpRequest http,RegistrationSetupService service)=>
-{
-    var result=await service.Complete(await Read<CompleteRegistration>(http),http.Headers["Idempotency-Key"].ToString());
-    return Results.Json(result,statusCode:result.Status=="Ready"?200:202);
-}).RequireRateLimiting("registration");
-app.MapPost("/auth/register/verify",async(HttpRequest http,RegistrationService service)=>
-{
-    var result=await service.Verify(await Read<VerifyRegistration>(http));
-    return Results.Json(result.Result,statusCode:result.Created?201:200);
-}).RequireRateLimiting("registration");
-app.MapPost("/auth/register/resend",async(HttpRequest http,RegistrationService service)=>
-{
-    await service.Resend(await Read<ResendVerification>(http));
-    return Results.Json(new {status="Accepted"},statusCode:202);
-}).RequireRateLimiting("registration");
+    app.MapGet("/internal/owner-provisioning/eligibility/{personId:guid}",
+        async(Guid personId,HttpContext context,Secrets secrets,OwnerProvisioningReadiness readiness)=>
+        {
+            var remote=context.Connection.RemoteIpAddress;
+            var supplied=context.Request.Headers["X-Owner-Provisioning-Key"];
+            if(remote is null || !System.Net.IPAddress.IsLoopback(remote) || supplied.Count!=1
+                || !Secrets.Equal(secrets.Mac("owner-provisioning",ownerProvisioningKey!),
+                    secrets.Mac("owner-provisioning",supplied.ToString())))
+                return Results.NotFound();
+            var result=await readiness.Get(personId);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        });
+}
+    app.MapPost("/auth/register",async(HttpRequest http,RegistrationService service)=>
+    {
+        var body=await Read<StartRegistration>(http);
+        var result=await service.Start(body,http.Headers["Idempotency-Key"].ToString());
+        return Results.Json(result,statusCode:202);
+    }).RequireRateLimiting("registration");
+    app.MapPost("/auth/register/setup",async(HttpRequest http,RegistrationSetupService service)=>
+        Results.Json(await service.Request(await Read<VerifyRegistration>(http)),statusCode:202)).RequireRateLimiting("registration");
+    app.MapPost("/auth/register/complete",async(HttpRequest http,RegistrationSetupService service)=>
+    {
+        var result=await service.Complete(await Read<CompleteRegistration>(http),http.Headers["Idempotency-Key"].ToString());
+        return Results.Json(result,statusCode:result.Status=="Ready"?200:202);
+    }).RequireRateLimiting("registration");
+    app.MapPost("/auth/register/verify",async(HttpRequest http,RegistrationService service)=>
+    {
+        var result=await service.Verify(await Read<VerifyRegistration>(http));
+        return Results.Json(result.Result,statusCode:result.Created?201:200);
+    }).RequireRateLimiting("registration");
+    app.MapPost("/auth/register/resend",async(HttpRequest http,RegistrationService service)=>
+    {
+        await service.Resend(await Read<ResendVerification>(http));
+        return Results.Json(new {status="Accepted"},statusCode:202);
+    }).RequireRateLimiting("registration");
 if(authenticationEnabled)
 {
     void Bff(HttpRequest request,Secrets secrets)
     {
         if(!Secrets.Equal(secrets.Mac("bff-client",bffKey!),secrets.Mac("bff-client",request.Headers["X-Bff-Client-Key"].ToString())))
             throw new ApiError(403,"BFF_CREDENTIALS_REJECTED");
+    }
+    void InvitationProofService(HttpContext context,Secrets secrets)
+    {
+        var remote=context.Connection.RemoteIpAddress;
+        if(!invitationProofEnabled || remote is null || !System.Net.IPAddress.IsLoopback(remote))
+            throw new ApiError(404,"NOT_FOUND");
+        if(!Secrets.Equal(secrets.Mac("invitation-proof-service",invitationProofServiceKey!),
+            secrets.Mac("invitation-proof-service",context.Request.Headers["X-Invitation-Proof-Service-Key"].ToString())))
+            throw new ApiError(403,"INVITATION_PROOF_SERVICE_REJECTED");
     }
     AccessProof Proof(HttpRequest request,Secrets secrets,AccessTokens access)
     {
@@ -181,6 +304,59 @@ if(authenticationEnabled)
     }).RequireRateLimiting("authentication-transport");
     app.MapGet("/me",async(HttpRequest request,Secrets secrets,AccessTokens access,AuthenticationService service)=>
         Results.Ok(await service.Self(Proof(request,secrets,access)))).RequireRateLimiting("authentication-transport");
+    if(growthDeliveryEnabled)
+    {
+        app.MapPost("/auth/platform-referral/accept",async(
+            HttpRequest request,
+            Secrets secrets,
+            AccessTokens access,
+            AuthenticationService authentication,
+            Database database,
+            TimeProvider clock)=>
+        {
+            var proof=Proof(request,secrets,access);
+            var person=await authentication.Self(proof);
+            var body=await Read<PlatformReferralAcceptRequest>(request);
+            Input.Require(Input.PlatformReferralToken(body.Token));
+            var inserted=await GrowthAttributionOutbox.EnqueueAuthenticatedPlatformReferralAcceptance(
+                database,secrets,clock,growthPlatformId!.Value,person.PersonId,body.Token);
+            return Results.Json(new {status=inserted?"accepted":"already-accepted"},statusCode:inserted?202:200);
+        }).RequireRateLimiting("authentication-transport");
+    }
+    if(invitationProofEnabled)
+    {
+        app.MapPost("/internal/invitation-contact-proofs/commitment",
+            async(HttpContext context,Secrets secrets,InvitationContactProofs proofs)=>
+            {
+                InvitationProofService(context,secrets);
+                return Results.Ok(proofs.Commitment(await Read<InvitationContactCommitmentRequest>(context.Request)));
+            }).RequireRateLimiting("authentication-transport");
+        app.MapPost("/internal/invitation-contact-proofs/issue",
+            async(HttpContext context,Secrets secrets,InvitationContactProofs proofs)=>
+            {
+                InvitationProofService(context,secrets);
+                var header=context.Request.Headers.Authorization.ToString();
+                if(!header.StartsWith("Bearer ",StringComparison.Ordinal) || header.Length>4103)
+                    throw new ApiError(401,"UNAUTHORIZED");
+                return Results.Ok(await proofs.Issue(header[7..],await Read<InvitationContactProofRequest>(context.Request)));
+            }).RequireRateLimiting("authentication-transport");
+        app.MapPost("/internal/invitation-contact-proofs/verify",
+            async(HttpContext context,Secrets secrets,InvitationContactProofs proofs)=>
+            {
+                InvitationProofService(context,secrets);
+                var header=context.Request.Headers.Authorization.ToString();
+                if(!header.StartsWith("Bearer ",StringComparison.Ordinal) || header.Length>4103)
+                    throw new ApiError(401,"UNAUTHORIZED");
+                return Results.Ok(await proofs.Verify(header[7..],await Read<VerifyInvitationContactProofRequest>(context.Request)));
+            }).RequireRateLimiting("authentication-transport");
+        app.MapPost("/internal/invitation-contact-proofs/person-summary",
+            async(HttpContext context,Secrets secrets,InvitationContactProofs proofs)=>
+            {
+                InvitationProofService(context,secrets);
+                var request=await Read<InvitationPersonSummaryRequest>(context.Request);
+                return Results.Ok(await proofs.Summary(request.PersonId));
+            }).RequireRateLimiting("authentication-transport");
+    }
     app.MapPost("/auth/logout",async(HttpRequest request,Secrets secrets,AccessTokens access,AuthenticationService service)=>
     {
         var proof=Proof(request,secrets,access);

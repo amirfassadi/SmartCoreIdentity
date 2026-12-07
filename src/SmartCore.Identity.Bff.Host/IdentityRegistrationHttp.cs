@@ -1,4 +1,6 @@
+using System.Net;
 using System.Net.Http.Json;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using SmartCore.Identity;
 namespace SmartCore.Identity.Bff.Host;
@@ -25,6 +27,29 @@ public sealed class IdentityRegistrationHttp(HostConfiguration configuration) : 
         var value = await Send<Accepted>("auth/register/resend", body, null, [202], cancellation);
         if (value.Status != "Accepted") throw new InvalidOperationException();
     }
+    public async Task<string> AcceptPlatformReferral(
+        string accessToken,
+        Guid sessionId,
+        string token,
+        IdentityAccountHttp identity,
+        CancellationToken cancellation)
+    {
+        if (string.IsNullOrWhiteSpace(accessToken) || sessionId == Guid.Empty
+            || !Input.PlatformReferralToken(token)) throw new InvalidOperationException();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "auth/platform-referral/accept") {
+            Content = JsonContent.Create(new PlatformReferralAcceptRequest(token), options: Json)
+        };
+        request.Headers.Add("X-Bff-Client-Key", configuration.ClientKey);
+        request.Headers.Add("X-Bff-Subject", identity.AdmissionSubject(sessionId));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
+        if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Accepted))
+            throw new InvalidOperationException("Private referral acceptance unavailable.");
+        var result = await Read<PlatformReferralAcceptanceResult>(response, cancellation);
+        if (result.Status is not ("accepted" or "already-accepted"))
+            throw new InvalidOperationException("Invalid private referral acceptance result.");
+        return result.Status;
+    }
     public async Task<SetupPending> Setup(VerifyRegistration body, CancellationToken cancellation) {
         var value = await Send<SetupPending>("auth/register/setup", body, null, [202], cancellation);
         if (value.Status != "Accepted" || !Input.Id(value.SetupChallengeId)) throw new InvalidOperationException(); return value;
@@ -36,6 +61,24 @@ public sealed class IdentityRegistrationHttp(HostConfiguration configuration) : 
             || value.Status == "Ready" && value.CredentialOutcome == "Undetermined") throw new InvalidOperationException(); return value;
     }
     private sealed record Accepted(string Status);
+    private sealed record PlatformReferralAcceptanceResult(string Status);
+    private static async Task<T> Read<T>(HttpResponseMessage response, CancellationToken cancellation)
+    {
+        if (response.Content.Headers.ContentType?.MediaType != "application/json")
+            throw new InvalidOperationException("Private JSON response required.");
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
+        var bytes = new byte[32769];
+        var used = 0;
+        while (used < bytes.Length)
+        {
+            var size = await stream.ReadAsync(bytes.AsMemory(used), cancellation);
+            if (size == 0) break;
+            used += size;
+        }
+        if (used > 32768) throw new InvalidOperationException("Oversized private response.");
+        return JsonSerializer.Deserialize<T>(bytes.AsSpan(0, used), Json)
+            ?? throw new InvalidOperationException("Missing private response.");
+    }
     private sealed record Failure(ErrorBody Error, string TraceId);
     private sealed record ErrorBody(string Code, string Message, string? NextAction);
     private async Task<T> Send<T>(string path, object body, string? key, int[] success, CancellationToken cancellation) {

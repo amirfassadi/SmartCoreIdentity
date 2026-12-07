@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using SmartCore.Identity;
 using SmartCore.Identity.Bff;
@@ -19,9 +20,40 @@ internal static class BrowserAccountFixture
         await using var db = new Database(input.IdentityConnection);
         var secrets = new Secrets(input.MacKey, input.MaterialKey);
         await using var sql = await store.Source.OpenConnectionAsync();
-        var row = await sql.One("SELECT id,identity_session_id,status,version FROM bff_sessions WHERE cookie_mac=@mac", ("mac", secrets.Mac("bff-cookie-v1", input.Cookie!)));
+        var cookieMac = secrets.Mac("bff-cookie-v1", input.Cookie!);
+        var row = await sql.One("SELECT id,identity_session_id,status,version FROM bff_sessions WHERE cookie_mac=@mac", ("mac", cookieMac));
         if (row is null) throw new Exception("Missing fixture session.");
         var id = row.Get<Guid>("id");
+        if (input.Action == "CreateExpiredBffSession") {
+            var expiredCookie = Secrets.Token();
+            var now = DateTimeOffset.UtcNow;
+            var expiredId = Guid.NewGuid();
+            await sql.Execute("""
+                INSERT INTO bff_sessions
+                    (id,cookie_mac,identity_session_id,version,status,sealed_tokens,
+                     access_issued_at,access_expires_at,expires_at,last_foreground_at)
+                SELECT @id,@cookie,identity_session_id,0,'Active',@tokens,
+                       @issued,@access,@expires,@foreground
+                FROM bff_sessions WHERE id=@source
+                """,
+                ("id", expiredId),
+                ("cookie", secrets.Mac("bff-cookie-v1", expiredCookie)),
+                ("tokens", RandomNumberGenerator.GetBytes(32)),
+                ("issued", now.AddHours(-2)),
+                ("access", now.AddHours(-1)),
+                ("expires", now.AddMinutes(-30)),
+                ("foreground", now.AddHours(-1)),
+                ("source", id));
+            await sql.Execute("INSERT INTO bff_refresh_journal(session_id) VALUES(@id)", ("id", expiredId));
+            Console.WriteLine(JsonSerializer.Serialize(new { Cookie = expiredCookie }));
+            return;
+        }
+        if (input.Action == "DeleteSession") {
+            await sql.Execute("DELETE FROM bff_refresh_journal WHERE session_id=(SELECT id FROM bff_sessions WHERE cookie_mac=@cookie)", ("cookie", cookieMac));
+            await sql.Execute("DELETE FROM bff_sessions WHERE cookie_mac=@cookie", ("cookie", cookieMac));
+            Console.WriteLine("{}");
+            return;
+        }
         if (input.Action == "Hold") {
             await using var transaction=await sql.BeginTransactionAsync();
             await sql.Execute("SELECT id FROM bff_sessions WHERE id=@id FOR UPDATE",("id",id));
@@ -34,6 +66,10 @@ internal static class BrowserAccountFixture
         else if (input.Action == "Revoke") {
             await using var identity = await db.Source.OpenConnectionAsync();
             await identity.Execute("UPDATE auth_sessions SET status='Closed',closed_at=@now,close_reason='Logout' WHERE id=@id", ("now", DateTimeOffset.UtcNow), ("id", row.Get<Guid>("identity_session_id")));
+        } else if (input.Action == "ExpireIdentity") {
+            await using var identity = await db.Source.OpenConnectionAsync();
+            await identity.Execute("UPDATE auth_sessions SET status='Expired',closed_at=@now,close_reason='AbsoluteDeadline' WHERE id=@id",
+                ("now", DateTimeOffset.UtcNow), ("id", row.Get<Guid>("identity_session_id")));
         } else if (input.Action != "Inspect") throw new Exception("Unknown fixture action.");
         await using var c = await db.Source.OpenConnectionAsync();
         var family = await c.One("SELECT current_generation FROM auth_refresh_families WHERE session_id=@id", ("id", row.Get<Guid>("identity_session_id")));

@@ -24,7 +24,9 @@ public sealed class BrowserRegistration(HostConfiguration configuration, IDataPr
                 var pending = await identity.Start(new(
                     body.TryGetProperty("email", out var e) ? e.GetString()!.ToLowerInvariant() : null,
                     body.TryGetProperty("mobile", out var m) ? BrowserGuard.NormalizeMobile(m.GetString()!) : null,
-                    body.GetProperty("password").GetString()!, body.GetProperty("displayName").GetString()!, binding), key, context.RequestAborted);
+                    body.GetProperty("password").GetString()!, body.GetProperty("displayName").GetString()!, binding,
+                    body.TryGetProperty("platformReferralToken", out var referral) ? referral.GetString() : null),
+                    key, context.RequestAborted);
                 CheckExpiry(pending.ExpiresAt);
                 Store(context, new(id, pending.VerificationSessionId, binding, pending.ExpiresAt));
                 context.Response.StatusCode = 202;

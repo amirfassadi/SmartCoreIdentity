@@ -10,7 +10,8 @@ public sealed record RefreshRequest([property:JsonRequired] string RefreshToken,
 public sealed record SelfPerson(Guid PersonId,string DisplayName,string? Email,string? Mobile,string Status,bool RecoveryEnrollmentRequired);
 public sealed record LoginResult(SelfPerson Person,SessionTokens Session);
 
-public sealed class AuthenticationService(Database db,Secrets secrets,TimeProvider clock,IAuthenticationIssuanceGate gate,AccessTokens access)
+public sealed class AuthenticationService(Database db,Secrets secrets,TimeProvider clock,IAuthenticationIssuanceGate gate,
+    AccessTokens access)
 {
     private const string RefreshKey="development-v1";
     // One fixed dummy KDF encoding avoids skipping expensive work on unknown contacts.
@@ -122,7 +123,8 @@ public sealed class AuthenticationService(Database db,Secrets secrets,TimeProvid
         var family=await c.One("SELECT * FROM auth_refresh_families WHERE id=@id FOR UPDATE",("id",parsed.Family));
         var generation=await c.One("SELECT * FROM auth_refresh_generations WHERE family_id=@id AND generation=@generation FOR UPDATE",("id",parsed.Family),("generation",parsed.Generation));
         await Expire(c,session,now);
-        if(!Eligible(session,state,client,now) || Failure(await Evidence(c,person)) is not null || family?.Get<string>("status")!="Active")
+        if(!Eligible(session,state,client,now) || Failure(await Evidence(c,person)) is not null
+            || family?.Get<string>("status")!="Active")
         {
             await tx.CommitAsync(); throw Denied();
         }
@@ -153,8 +155,17 @@ public sealed class AuthenticationService(Database db,Secrets secrets,TimeProvid
         await Expire(c,session,now); var person=await Evidence(c,proof.PersonId);
         var family=await c.One("SELECT status FROM auth_refresh_families WHERE session_id=@id",("id",proof.SessionId));
         var valid=Eligible(session,state,proof.ClientId,now) && session!.Get<Guid>("person_id")==proof.PersonId
-            && proof.Epoch==state.Epoch && Failure(person) is null && family?.Get<string>("status")=="Active";
+            && proof.Epoch==state.Epoch && Failure(person) is null
+            && family?.Get<string>("status")=="Active";
         await tx.CommitAsync(); if(!valid) throw Denied(); return Person(person!);
+    }
+    public async Task<SelfPerson> InvitationPersonSummary(Guid personId)
+    {
+        if(personId==Guid.Empty) throw new ApiError(400,"INVALID_INVITATION");
+        await using var c=await db.Source.OpenConnectionAsync();
+        var person=await Evidence(c,personId);
+        if(Failure(person) is not null) throw new ApiError(404,"NOT_FOUND");
+        return Person(person!);
     }
     public async Task Logout(AccessProof proof)
     {

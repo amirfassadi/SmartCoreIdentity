@@ -7,10 +7,21 @@ internal static class AuthenticationChecks
     {
         var count=0;
         void Check(bool valid,string label) {if(!valid)throw new Exception("FAIL: "+label);Console.WriteLine("PASS: "+label);count++;}
+        var serviceKey=RandomNumberGenerator.GetBytes(32);
+        var serviceKeyText=Convert.ToBase64String(serviceKey).TrimEnd('=').Replace('+','-').Replace('/','_');
+        Check(InvitationContactProofs.DecodeServiceKey(serviceKeyText).SequenceEqual(serviceKey),
+            "canonical base64url invitation service key decodes to exactly 32 bytes");
+        try {InvitationContactProofs.DecodeServiceKey(serviceKeyText[..^1]+"!");throw new Exception("Malformed invitation service key was accepted");}
+        catch(InvalidOperationException) {}
         async Task Denied(Func<Task> action)
         {
             try {await action();} catch(ApiError e) when(e.Status==401 && e.Code=="UNAUTHORIZED") {return;}
             throw new Exception("Expected uniform unauthorized");
+        }
+        async Task ProofRejected(Func<Task> action)
+        {
+            try {await action();} catch(ApiError e) when(e.Status==401 && e.Code is "UNAUTHORIZED" or "INVITATION_PROOF_REJECTED") {return;}
+            throw new Exception("Expected invitation proof rejection");
         }
         var access=new AccessTokens(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),clock);
         var auth=new AuthenticationService(db,secrets,clock,new PostgresAuthenticationIssuanceGate(),access);
@@ -34,6 +45,44 @@ internal static class AuthenticationChecks
             && (await auth.Self(Proof(first))).PersonId==login.Person.PersonId,"login commits a Ready-only Session and bounded access then authenticates self");
         Check((await sql.One("SELECT count(*) AS n FROM auth_domain_event_outbox WHERE session_id=@id",("id",first.SessionId)))!.Get<long>("n")==2,
             "login and Session facts commit with their Session");
+        var invitationProofs=new InvitationContactProofs(secrets,access,auth);
+        var invitationBinding=new InvitationContactProofRequest(Guid.NewGuid(),Guid.NewGuid(),"CUSTOMER",AccessTokens.InvitationAudience);
+        var invitationSession=(await auth.Login(new(email,null,password),"development-bff")).Session;
+        var issuedInvitationProof=await invitationProofs.Issue(invitationSession.AccessToken,invitationBinding);
+        var verifiedInvitationProof=await invitationProofs.Verify(invitationSession.AccessToken,
+            new(issuedInvitationProof.Proof,invitationBinding.InvitationId,invitationBinding.BusinessId,
+                invitationBinding.Purpose,invitationBinding.Audience));
+        var contactCommitment=invitationProofs.Commitment(new(verifiedInvitationProof.Method,email));
+        Check(verifiedInvitationProof.ProofId==Guid.Parse(issuedInvitationProof.ProofId)
+            && verifiedInvitationProof.ContactCommitment==contactCommitment.ContactCommitment
+            && !issuedInvitationProof.Proof.Contains(email,StringComparison.Ordinal)
+            && issuedInvitationProof.ExpiresAt<=clock.GetUtcNow().AddSeconds(60),
+            "Identity issues a short-lived session/contact-bound proof without disclosing raw contact");
+        await ProofRejected(()=>invitationProofs.Verify(invitationSession.AccessToken,
+            new(issuedInvitationProof.Proof,Guid.NewGuid(),invitationBinding.BusinessId,
+                invitationBinding.Purpose,invitationBinding.Audience)));
+        var altered=issuedInvitationProof.Proof[..^1]+(issuedInvitationProof.Proof[^1]=='A'?"B":"A");
+        await ProofRejected(()=>invitationProofs.Verify(invitationSession.AccessToken,
+            new(altered,invitationBinding.InvitationId,invitationBinding.BusinessId,
+                invitationBinding.Purpose,invitationBinding.Audience)));
+        await ProofRejected(()=>invitationProofs.Verify(invitationSession.AccessToken,
+            new(issuedInvitationProof.Proof,invitationBinding.InvitationId,invitationBinding.BusinessId,
+                "STAFF",invitationBinding.Audience)));
+        var otherSession=(await auth.Login(new(email,null,password),"development-bff")).Session;
+        await ProofRejected(()=>invitationProofs.Verify(otherSession.AccessToken,
+            new(issuedInvitationProof.Proof,invitationBinding.InvitationId,invitationBinding.BusinessId,
+                invitationBinding.Purpose,invitationBinding.Audience)));
+        var revokedSession=(await auth.Login(new(email,null,password),"development-bff")).Session;
+        var revokedProof=await invitationProofs.Issue(revokedSession.AccessToken,invitationBinding);
+        await auth.Logout(access.Read(revokedSession.AccessToken,"development-bff"));
+        await ProofRejected(()=>invitationProofs.Verify(revokedSession.AccessToken,
+            new(revokedProof.Proof,invitationBinding.InvitationId,invitationBinding.BusinessId,
+                invitationBinding.Purpose,invitationBinding.Audience)));
+        advance(TimeSpan.FromSeconds(61));
+        await ProofRejected(()=>invitationProofs.Verify(invitationSession.AccessToken,
+            new(issuedInvitationProof.Proof,invitationBinding.InvitationId,invitationBinding.BusinessId,
+                invitationBinding.Purpose,invitationBinding.Audience)));
+        Check(true,"proof verification rejects altered binding, forged token, another session, logout and expiry");
         await Denied(()=>Task.Run(()=>access.Read(first.AccessToken+"tamper",client)));
         await Denied(()=>Task.Run(()=>access.Read(first.AccessToken,"wrong-client")));
         var wrongSigner=new AccessTokens(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),clock);

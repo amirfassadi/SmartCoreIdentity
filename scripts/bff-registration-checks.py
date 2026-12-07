@@ -1,16 +1,19 @@
 """Private B2 HTTP/Chromium acceptance. All proof/inbox/DB seams remain outside ingress."""
 from http.cookies import SimpleCookie
+from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import secrets
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from bff_test_ports import araz_origin, identity_origin
 
 
-def registration_checks(root,tls,private,env,identity_env,dotnet,validate_response,contract,identity_process):
-    origin='https://localhost:7443'
+def registration_checks(root,tls,private,env,identity_env,dotnet,validate_response,contract,identity_process,growth_control=None):
+    origin=araz_origin()
     def fixture(contact,action='Inspect'):
         value={'Connection':env['ConnectionStrings__Bff'],'MacKey':identity_env['Identity__MacKey'],
                'MaterialKey':identity_env['Identity__MaterialKey'],'Action':action,'Contact':contact}
@@ -20,7 +23,7 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
         return json.loads(child.stdout.strip().splitlines()[-1])
     def inbox(contact,setup=False):
         row=fixture(contact);path='/dev/setup-inbox/'+row['Setup'] if setup else '/dev/inbox/'+row['Verification']
-        request=urllib.request.Request('http://127.0.0.1:5157'+path,headers={'X-Dev-Inbox-Key':identity_env['Identity__DevInboxKey']})
+        request=urllib.request.Request(identity_origin()+path,headers={'X-Dev-Inbox-Key':identity_env['Identity__DevInboxKey']})
         with private.open(request,timeout=10) as response:return json.loads(response.read())['code']
     class Browser:
         def __init__(self):self.cookies={};self.token=None
@@ -45,10 +48,225 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
         def csrf(self):
             status,data=self.request('/bff/csrf');assert status==200;self.token=data['requestToken']
     def start(browser,contact,flow=None,password='private browser registration password'):
-        body={'flowId':flow or secrets.token_urlsafe(32),'email':contact,'password':password,'displayName':'B2 fixture'}
+        field='mobile' if contact.startswith('+') else 'email'
+        body={'flowId':flow or secrets.token_urlsafe(32),field:contact,'password':password,'displayName':'B2 fixture'}
         status,data=browser.request('/bff/register',body);assert status==202
         assert '__Host-smartcore-session' not in browser.cookies
         return body,data
+    def growth_delivery(contact):
+        return fixture(contact,'GrowthDelivery')
+    def wait_growth_delivery(contact,referral_count):
+        state=None
+        for _ in range(200):
+            state=growth_delivery(contact)
+            if (state['AttributionCount'] and state['AttributionSettled']==state['AttributionCount']
+                and state['ReferralCount']==referral_count
+                and state['ReferralSettled']==referral_count):
+                return state
+            time.sleep(.1)
+        summary={key:state[key] for key in ('AttributionCount','AttributionSettled',
+            'ReferralCount','ReferralSettled','AttributionFailed','ReferralFailed')}
+        raise AssertionError('Identity Growth outbox did not reach its expected terminal state: '
+            +json.dumps(summary,sort_keys=True))
+    def register_fixture(contact,token=None):
+        browser=Browser();browser.csrf()
+        field='mobile' if contact.startswith('+') else 'email'
+        body={'flowId':secrets.token_urlsafe(32),field:contact,
+            'password':'private referral fallback registration password','displayName':'G10 fallback fixture'}
+        if token is not None:body['platformReferralToken']=token
+        status,_=browser.request('/bff/register',body);assert status==202
+        code=inbox(contact)
+        proof={'flowId':body['flowId'],'code':code}
+        status,data=browser.request('/bff/register/verify',proof)
+        assert status==200 and data in ({'status':'PendingCredential'},{'status':'Ready'})
+        for _ in range(4):
+            if data=={'status':'Ready'}:break
+            time.sleep(1.1)
+            status,data=browser.request('/bff/register/verify',proof)
+            assert status==200 and data in ({'status':'PendingCredential'},{'status':'Ready'})
+        assert data=={'status':'Ready'},'Registration worker did not complete the real BFF registration.'
+        return body['password']
+    def assert_attribution(person_id,referrer_id,expect_absent=False,competing_referrer_id=None):
+        command=[os.environ.get('SMARTCORE_NODE','node'),
+            str(Path(os.environ['SMARTCORE_GROWTH_HOST_CWD'])/'scripts/assertPlatformReferralAttribution.js')]
+        child=subprocess.run(command,env={**os.environ,
+            'GROWTH_TEST_ADMIN_URL':os.environ['SMARTCORE_GROWTH_TEST_ADMIN_URL'],
+            'EXPECTED_PERSON_ID':person_id,
+            'EXPECTED_REFERRER_ID':referrer_id or '',
+            'EXPECTED_COMPETING_REFERRER_ID':competing_referrer_id or '',
+            'EXPECTED_PLATFORM_ID':'11111111-1111-4111-8111-111111111111',
+            'EXPECT_NO_PLATFORM_ATTRIBUTION':'true' if expect_absent else 'false'},
+            capture_output=True,text=True,timeout=30)
+        assert child.returncode==0,(
+            'Growth PostgreSQL attribution evidence did not match the BFF registration outcome: '
+            + child.stderr.strip()
+        )
+        if child.stdout.strip():print(child.stdout.strip())
+    def set_referral_expiry(invitation_id,offset_seconds):
+        command=[os.environ.get('SMARTCORE_NODE','node'),
+            str(Path(os.environ['SMARTCORE_GROWTH_HOST_CWD'])/'scripts/setPlatformReferralExpiry.js')]
+        child=subprocess.run(command,env={**os.environ,
+            'GROWTH_TEST_ADMIN_URL':os.environ['SMARTCORE_GROWTH_TEST_ADMIN_URL'],
+            'REFERRAL_INVITATION_ID':invitation_id,
+            'REFERRAL_EXPIRY_OFFSET_SECONDS':str(offset_seconds)},
+            capture_output=True,text=True,timeout=30)
+        assert child.returncode==0,'Isolated referral expiry fixture update failed.'
+        return json.loads(child.stdout)['expiresAt']
+    def growth_referrer(contact):
+        state=wait_growth_delivery(contact,0)
+        return state['PersonId']
+    def growth_browser_acceptance():
+        assert growth_control is not None,'Growth browser acceptance requires the private Growth receiver.'
+        identity_assembly=str(root/'src/SmartCore.Identity.Api/bin/Release/net10.0/SmartCore.Identity.Api.dll')
+        growth_identity_env={**identity_env,'Identity__WorkerEnabled':'true'}
+        identity=subprocess.Popen([dotnet,identity_assembly],env=growth_identity_env,
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                assert identity.poll() is None,'Private referral Identity exited before readiness'
+                try:
+                    if private.open(identity_origin()+'/health/ready',timeout=1).status==200:break
+                except OSError:pass
+                time.sleep(.1)
+            else:raise AssertionError('Private referral Identity readiness timed out')
+
+            referrer_mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+            referrer_password='private referral referrer browser password'
+            referrer=Browser();referrer.csrf()
+            referrer_body,_=start(referrer,referrer_mobile,password=referrer_password)
+            referrer_code=inbox(referrer_mobile)
+            referrer_proof={'flowId':referrer_body['flowId'],'code':referrer_code}
+            assert referrer.request('/bff/register/verify',referrer_proof)==(200,{'status':'PendingCredential'})
+            for _ in range(4):
+                time.sleep(1.1)
+                status,data=referrer.request('/bff/register/verify',referrer_proof)
+                assert status==200 and data in ({'status':'PendingCredential'},{'status':'Ready'})
+                if data=={'status':'Ready'}:break
+            assert data=={'status':'Ready'},'Referrer did not reach Ready through the registration worker.'
+            referrer_state=wait_growth_delivery(referrer_mobile,0)
+            referrer_id=referrer_state['PersonId']
+            assert_attribution(referrer_id,None,expect_absent=True)
+
+            second_referrer_mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+            second_referrer_password=register_fixture(second_referrer_mobile)
+            second_referrer_id=growth_referrer(second_referrer_mobile)
+            invited_mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+            invited_password='private referral invitee browser password'
+            expired_mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+            delayed_mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+            child=subprocess.Popen(
+                ['node',str(root/'web/identity/e2e/platform-referral.mjs')],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                text=True,env=os.environ.copy(),
+            )
+            child.stdin.write(json.dumps({
+                'referrerMobile':referrer_mobile,
+                'referrerPassword':referrer_password,
+                'secondReferrerMobile':second_referrer_mobile,
+                'secondReferrerPassword':second_referrer_password,
+                'invitedMobile':invited_mobile,
+                'invitedPassword':invited_password,
+                'expiredMobile':expired_mobile,
+                'delayedMobile':delayed_mobile,
+                'tlsCertificatePath':env['SMARTCORE_ACCOUNT_TLS_CERT'],
+            })+'\n')
+            child.stdin.flush()
+            issued=None;invited_person_id=None;delayed_expiry=None
+            try:
+                for line in child.stdout:
+                    event=json.loads(line)
+                    if event.get('event')=='issued':
+                        issued=event
+                        set_referral_expiry(issued['expiredInvitationId'],-1)
+                        child.stdin.write(json.dumps({'event':'issued-ready'})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='started-primary':
+                        child.stdin.write(json.dumps({'code':inbox(invited_mobile)})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='primary-ready':
+                        state=wait_growth_delivery(invited_mobile,2)
+                        assert state['ReferralSettled']==2 and state['ReferralFailed']==0
+                        assert_attribution(state['PersonId'],referrer_id,
+                            competing_referrer_id=second_referrer_id)
+                        print('G10 sequential competing referrals PASS: first Growth acceptance remains primary; the later BFF acceptance is conflict evidence.')
+                        child.stdin.write(json.dumps({'continue':True})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='started-expired':
+                        child.stdin.write(json.dumps({'code':inbox(expired_mobile)})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='expired-ready':
+                        state=wait_growth_delivery(expired_mobile,1)
+                        assert state['ReferralSettled']==1 and state['ReferralFailed']==1
+                        assert state['ReferralRecoveryNeeded'] and state['ReferralLastError']=='HttpPermanent'
+                        assert_attribution(state['PersonId'],None,expect_absent=True)
+                        print('G10 expired-before-resolve PASS: BFF resolved invalid after expiry; real registration reached Ready with no attribution.')
+                        child.stdin.write(json.dumps({'continue':True})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='started-delayed':
+                        growth_control['stop']()
+                        delayed_expiry=set_referral_expiry(issued['delayedInvitationId'],12)
+                        child.stdin.write(json.dumps({'code':inbox(delayed_mobile)})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='delayed-ready':
+                        state=growth_delivery(delayed_mobile)
+                        assert state['ReferralCount']==1 and state['ReferralDeliveredAt'] is None
+                        assert state['ReferralAcceptedAt'] is not None
+                        accepted_at=datetime.fromisoformat(state['ReferralAcceptedAt'].replace('Z','+00:00'))
+                        expires_at=datetime.fromisoformat(delayed_expiry.replace('Z','+00:00'))
+                        assert accepted_at < expires_at
+                        remaining=max(0,(expires_at-datetime.now(timezone.utc)).total_seconds()+1)
+                        time.sleep(remaining)
+                        growth_control['process']=growth_control['start']()
+                        child.stdin.write(json.dumps({'resume':True})+'\n')
+                        child.stdin.flush()
+                    elif event.get('event')=='delayed-passed':
+                        state=wait_growth_delivery(delayed_mobile,1)
+                        assert state['ReferralSettled']==1 and state['ReferralFailed']==0
+                        assert state['ReferralDeliveredAt'] is not None
+                        delivered_at=datetime.fromisoformat(state['ReferralDeliveredAt'].replace('Z','+00:00'))
+                        accepted_at=datetime.fromisoformat(state['ReferralAcceptedAt'].replace('Z','+00:00'))
+                        expires_at=datetime.fromisoformat(delayed_expiry.replace('Z','+00:00'))
+                        assert delivered_at > expires_at
+                        assert accepted_at < expires_at
+                        assert_attribution(state['PersonId'],referrer_id)
+                        print('G10 delayed-outbox PASS: acceptance timestamp precedes expiry although Growth delivery followed expiry.')
+                    elif event.get('event')=='passed':
+                        invited_person_id=True
+                        break
+                    else:
+                        raise AssertionError('Araz Chromium platform-referral acceptance failed at '
+                            +str(event.get('stage','unknown'))+': '
+                            +str(event.get('reason','no safe diagnostic was provided')))
+                assert child.wait(timeout=10)==0,'Araz Chromium platform-referral acceptance failed.'
+            finally:
+                if child.poll() is None:child.terminate();child.wait(timeout=10)
+            assert issued and invited_person_id
+            print('G10 Araz Chromium PASS: HTTPS BFF issue/resolve/revoke, real OTP registration, and competing referral evidence in Growth PostgreSQL.')
+
+            for token in ('A'*43,issued['revokedToken']):
+                contact='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+                register_fixture(contact,token)
+                state=wait_growth_delivery(contact,1)
+                assert state['ReferralSettled']==1
+                assert_attribution(state['PersonId'],None,expect_absent=True)
+            print('G10 fallback PASS: malformed-state and revoked referral proofs do not block Ready registration or create attribution.')
+
+            retry_mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+            growth_control['stop']()
+            register_fixture(retry_mobile,issued['retryToken'])
+            failed=None
+            for _ in range(200):
+                failed=growth_delivery(retry_mobile)
+                if failed['AttributionFailed']>0 and failed['ReferralFailed']>0:break
+                time.sleep(.1)
+            assert failed and failed['AttributionFailed']>0 and failed['ReferralFailed']>0
+            growth_control['process']=growth_control['start']()
+            state=wait_growth_delivery(retry_mobile,1)
+            assert_attribution(state['PersonId'],referrer_id)
+            print('G10 outage/recovery PASS: a committed Identity outbox stayed retryable through Growth unavailability and recovered after receiver restart.')
+        finally:
+            identity.terminate()
+            identity.wait(timeout=10)
     browser=Browser();browser.csrf();email=secrets.token_hex(12)+'@example.test'
     body,first=start(browser,email);code=inbox(email);before=fixture(email)
     assert browser.request('/bff/register',body)==(202,first) # Lost-response explicit replay, no lifetime extension.
@@ -75,6 +293,9 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
     proof['code']=replacement
     assert browser.request('/bff/register/verify',proof)==(200,{'status':'PendingCredential'})
     assert '__Host-smartcore-session' not in browser.cookies
+    pending_login=Browser();pending_login.csrf()
+    assert pending_login.request('/bff/login',{'email':email,'password':body['password']})[0]==401
+    assert '__Host-smartcore-session' not in pending_login.cookies
     fixture(email,'Provision');assert browser.request('/bff/register/verify',proof)==(200,{'status':'Ready'})
     # Existing contact has identical start shape; only proof can reveal sign-in/setup next action.
     peer=Browser();peer.csrf();existing,pending=start(peer,email)
@@ -118,6 +339,43 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
     expired_email=secrets.token_hex(12)+'@example.test';expired=Browser();expired.csrf();expired_body,_=start(expired,expired_email)
     expired_code=inbox(expired_email);fixture(expired_email,'Expire')
     assert expired.request('/bff/register/verify',{'flowId':expired_body['flowId'],'code':expired_code})[1]['code']=='VERIFICATION_FAILED'
+    # Isolate a mobile credential journey from this suite's transport limiter.
+    identity_process.terminate();identity_process.wait(timeout=10)
+    mobile_identity=subprocess.Popen(
+        [dotnet,str(root/'src/SmartCore.Identity.Api/bin/Release/net10.0/SmartCore.Identity.Api.dll')],
+        env=identity_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            assert mobile_identity.poll() is None,'Private mobile Identity exited'
+            try:
+                if private.open(identity_origin()+'/health/ready',timeout=1).status==200:break
+            except OSError:pass
+            time.sleep(.1)
+        else:raise AssertionError('Private mobile Identity readiness timed out')
+        mobile='+989'+f'{secrets.randbelow(1_000_000_000):09d}'
+        mobile_browser=Browser();mobile_browser.csrf()
+        mobile_body,_=start(mobile_browser,mobile)
+        mobile_proof={'flowId':mobile_body['flowId'],'code':inbox(mobile)}
+        assert mobile_browser.request('/bff/register/verify',mobile_proof)==(200,{'status':'PendingCredential'})
+        pending_mobile=Browser();pending_mobile.csrf()
+        status,_=pending_mobile.request('/bff/login',{'mobile':mobile,'password':mobile_body['password']})
+        assert status==401 and '__Host-smartcore-session' not in pending_mobile.cookies
+        fixture(mobile,'Provision')
+        assert mobile_browser.request('/bff/register/verify',mobile_proof)==(200,{'status':'Ready'})
+        mobile_login=Browser();mobile_login.csrf()
+        status,data=mobile_login.request('/bff/login',{'mobile':mobile,'password':mobile_body['password']})
+        assert status==200 and data['person']['mobile']==mobile
+        mobile_login.csrf()
+        assert mobile_login.request('/bff/me',{})[0]==200
+        old_mobile_session=mobile_login.cookies['__Host-smartcore-session']
+        assert mobile_login.request('/bff/logout',{})[0]==204
+        mobile_login.cookies['__Host-smartcore-session']=old_mobile_session
+        mobile_login.csrf()
+        assert mobile_login.request('/bff/me',{})[0]==401
+        print('B2 MOBILE HTTP PASS: verified mobile OTP reaches PendingCredential; pending mobile login creates no BFF session; Ready mobile+password login, /me, logout and old-cookie rejection pass. Development inbox only; no SMS sent.')
+    finally:
+        mobile_identity.terminate();mobile_identity.wait(timeout=10)
     print('B2 HTTP PASS: real TLS/two-host encrypted context, strict DTOs/guard no-dispatch budgets, lost-start replay, resend, wrong/expired OTP, proof-gated existence outcomes, cross-tab flow binding, 3600-second contact cooldown, setup/candidate completion and replay, no automatic authentication.')
     if os.environ.get('SMARTCORE_BROWSER_E2E')=='yes':
         # The HTTP negative fixtures intentionally use the real 30/minute limiter.
@@ -128,7 +386,7 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
         for _ in range(100):
             assert isolated_identity.poll() is None,'Private Chromium Identity exited'
             try:
-                if private.open('http://127.0.0.1:5157/health/ready',timeout=1).status==200:break
+                if private.open(identity_origin()+'/health/ready',timeout=1).status==200:break
             except OSError:pass
             time.sleep(.1)
         else:
@@ -150,8 +408,37 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
         finally:
             if child.poll() is None:child.terminate();child.wait(timeout=10)
             isolated_identity.terminate();isolated_identity.wait(timeout=10)
+    if os.environ.get('SMARTCORE_DUAL_FRONTEND_E2E')=='yes':
+        dual_identity=subprocess.Popen([dotnet,str(root/'src/SmartCore.Identity.Api/bin/Release/net10.0/SmartCore.Identity.Api.dll')],
+            env=identity_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                assert dual_identity.poll() is None,'Private dual-frontend Identity exited'
+                try:
+                    if private.open(identity_origin()+'/health/ready',timeout=1).status==200:break
+                except OSError:pass
+                time.sleep(.1)
+            else:raise AssertionError('Private dual-frontend Identity readiness timed out')
+            fixture_data=json.dumps({
+                'mobile':mobile,
+                'password':mobile_body['password'],
+                'tlsCertificatePath':env['SMARTCORE_ACCOUNT_TLS_CERT'],
+            })
+            browser_test=subprocess.run(
+                ['node',str(root/'web/identity/e2e/dual-frontends.mjs')],
+                input=fixture_data+'\n',text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                timeout=120,env=os.environ.copy(),
+            )
+            if browser_test.returncode!=0:
+                details=browser_test.stderr.splitlines()
+                raise AssertionError(details[0] if details else 'Dual-frontend Chromium acceptance failed.')
+            print(browser_test.stdout.strip())
+        finally:
+            dual_identity.terminate();dual_identity.wait(timeout=10)
     # Unknown upstream outcome preserves registration context; never reports verified/Ready.
     prior=expired.cookies.copy();identity_process.terminate();identity_process.wait(timeout=10)
     assert expired.request('/bff/register/resend',{'flowId':expired_body['flowId']})[0]==503
     assert expired.cookies==prior
     print('B2 OUTAGE PASS: private upstream outage preserves cookies and cannot claim registration success.')
+    if growth_control is not None:
+        growth_browser_acceptance()

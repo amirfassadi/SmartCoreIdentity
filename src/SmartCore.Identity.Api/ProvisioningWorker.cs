@@ -4,7 +4,7 @@ namespace SmartCore.Identity;
 
 // Internal in-process adapter. It deliberately preserves three durable transaction boundaries.
 // No public endpoint can invoke provisioning or acknowledgment.
-public sealed class Provisioning(Database db, Secrets secrets, TimeProvider clock)
+public sealed class Provisioning(Database db, Secrets secrets, TimeProvider clock, Guid? growthPlatformId = null)
 {
     public async Task EnsureCredential(Guid id,Guid? candidateOperation=null)
     {
@@ -65,6 +65,8 @@ public sealed class Provisioning(Database db, Secrets secrets, TimeProvider cloc
             ["OrganizationId"]=row.Get<Guid>("organization_id"),["MembershipId"]=row.Get<Guid>("membership_id"),["OwnershipCommittedAt"]=row.Time("ownership_committed_at") };
         if(row.Get<string>("contact_kind")=="email") payload["Email"]=row.Get<string>("contact");
         await RegistrationService.Event(connection,id,"PersonRegistered","Person",row.Get<Guid>("person_id"),now,payload,fact);
+        if (growthPlatformId is { } platformId)
+            await GrowthAttributionOutbox.EnqueuePersonRegistered(connection,fact,platformId,row.Get<Guid>("person_id"),now);
         // The durable incomplete workflow job is also the acknowledgment outbox; Ready never marks it completed.
         await tx.CommitAsync();
     }
@@ -121,7 +123,12 @@ public sealed class Provisioning(Database db, Secrets secrets, TimeProvider cloc
         }
         // A process crash after the eighth attempt must not leave an invisible, unclaimable job.
         await connection.Execute("UPDATE workflow_jobs SET recovery_needed=true WHERE attempts>=8 AND NOT completed AND next_attempt_at<=@now",("now",Timestamps.Now(clock)));
-        await connection.Execute("UPDATE verification_sessions SET code_mac=NULL,binding_mac=NULL,request_mac=NULL,sealed_password=NULL WHERE expires_at<=@now",("now",Timestamps.Now(clock)));
+        await connection.Execute("""
+            UPDATE verification_sessions
+            SET code_mac=NULL,binding_mac=NULL,request_mac=NULL,sealed_password=NULL,
+                referral_token_digest=NULL,sealed_growth_referral_token=NULL
+            WHERE expires_at<=@now
+            """,("now",Timestamps.Now(clock)));
         await connection.Execute("UPDATE registrations SET sealed_password=NULL WHERE material_expires_at<=@now",("now",Timestamps.Now(clock)));
         await connection.Execute("UPDATE delivery_outbox SET sealed_code=NULL WHERE expires_at<=@now",("now",Timestamps.Now(clock)));
         await connection.Execute("UPDATE setup_challenges SET code_mac=NULL,binding_mac=NULL,request_mac=NULL WHERE expires_at<=@now",("now",Timestamps.Now(clock)));

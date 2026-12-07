@@ -47,8 +47,11 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
         missing = env.copy(); missing.pop(key)
         assert run(missing, '--validate-config').returncode != 0, 'Missing required configuration accepted'
     print('BFF required-config PASS: healthy Testing control succeeds; each of 11 missing settings fails independently before database/network work.')
+    proxy_origin = {**env, 'Bff__ExternalOrigin':'https://preview.example.test'}
+    assert run(proxy_origin, '--validate-config').returncode == 0, 'Fixed HTTPS origin behind the loopback proxy was rejected'
     for overrides in [{'ASPNETCORE_ENVIRONMENT':'Production'}, {'ASPNETCORE_URLS':'http://0.0.0.0:5171'}, {'Bff__DataProtection__CertificatePath':str(directory/'missing.pfx')}, {'Bff__ReceiptKey':env['Bff__ClientKey']}, {'Bff__ExternalOrigin':'http://localhost:7443'}]:
         assert run({**env, **overrides}, '--validate-config').returncode != 0
+    print('BFF proxy-origin PASS: fixed public HTTPS origin accepted behind loopback listener; Production, public bind and HTTP origin remain rejected.')
     first = run(env, '--keyring-proof'); assert first.returncode == 0
     protected = first.stdout.strip().splitlines()[-1]
     second = run({**env, 'ASPNETCORE_URLS':'http://127.0.0.1:5172'}, '--keyring-proof', protected+'\n')

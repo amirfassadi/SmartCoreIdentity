@@ -23,9 +23,26 @@ public sealed class BffStore(string connectionString):IAsyncDisposable
             if(!recovery)await c.Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"bff-database","004_circuit_recovery_logout.sql"),cancellation));
             var logout=(await c.One("SELECT EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=5) AS present"))!.Get<bool>("present");
             if(!logout)await c.Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"bff-database","005_logout_completion.sql"),cancellation));
+            var permissions=(await c.One("SELECT EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=6) AS present"))!.Get<bool>("present");
+            if(!permissions)await c.Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"bff-database","006_runtime_privileges.sql"),cancellation));
         }
         finally {await c.Execute("SELECT pg_advisory_unlock(640902)");}
     }
+
+    public async Task EnsureRuntimeReady(CancellationToken cancellation=default)
+    {
+        await using var c=await Source.OpenConnectionAsync(cancellation);
+        RequireServerVersion(c.PostgreSqlVersion);
+        var standard=await One(c,"""
+            SELECT has_database_privilege(current_user,current_database(),'CREATE') AS database_create,
+                   has_schema_privilege(current_user,'public','CREATE') AS schema_create,
+                   EXISTS(SELECT 1 FROM bff_schema_versions WHERE version=6) AS schema_ready
+            """,cancellation);
+        if(standard is null || standard.Get<bool>("database_create") || standard.Get<bool>("schema_create")
+            || !standard.Get<bool>("schema_ready"))
+            throw new InvalidOperationException("BFF runtime database role is not restricted or migrations are incomplete.");
+    }
+
     public static void RequireServerVersion(Version version)
     {if(version.Major<17)throw new InvalidOperationException("BFF requires PostgreSQL 17 or later for transaction_timeout; run startup migration before accepting requests.");}
     internal static async Task<Row?> One(NpgsqlConnection c,string query,CancellationToken cancellation,params (string,object?)[] args)

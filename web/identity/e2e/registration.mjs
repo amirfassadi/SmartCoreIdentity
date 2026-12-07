@@ -4,13 +4,18 @@ import {createHash, X509Certificate} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
 import {chromium} from 'playwright';
+import {arazOrigin} from './test-origins.mjs';
 const input=createInterface({input:process.stdin,terminal:false})[Symbol.asyncIterator]();
 const receive=async()=>JSON.parse((await input.next()).value);
 const fixture=await receive();
 const certificate=new X509Certificate(await readFile(fixture.tlsCertificatePath));
 const spki=createHash('sha256').update(certificate.publicKey.export({type:'spki',format:'der'})).digest('base64');
-const browser=await chromium.launch({headless:true,args:[`--ignore-certificate-errors-spki-list=${spki}`]});
-const context=await browser.newContext({baseURL:'https://localhost:7443',ignoreHTTPSErrors:false});
+const browser=await chromium.launch({
+  headless:true,
+  ...(process.env.SMARTCORE_BROWSER_EXECUTABLE?{executablePath:process.env.SMARTCORE_BROWSER_EXECUTABLE}:{}),
+  args:[`--ignore-certificate-errors-spki-list=${spki}`],
+});
+const context=await browser.newContext({baseURL:arazOrigin,ignoreHTTPSErrors:false});
 let stage='private registration shell';
 const deadline=setTimeout(()=>{process.stdout.write(JSON.stringify({event:'failed',stage:'deadline'})+'\n');process.exit(1);},90000);deadline.unref();
 try {

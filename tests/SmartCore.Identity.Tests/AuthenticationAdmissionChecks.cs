@@ -134,6 +134,14 @@ internal static class AuthenticationAdmissionChecks
                 && changed.Get<short>("request_version")==1 && receipt.Get<string>("outcome")=="Applied",
                 "forward migration removes legacy raw-password HMAC evidence while preserving linked terminal outcomes");
             await legacy.Migrate();
+            var publicRuntimeWrite=await admin.One("""
+                SELECT has_table_privilege('smartcore_identity_runtime','preview_reviewers','INSERT')
+                    OR has_table_privilege('smartcore_identity_runtime','preview_reviewers','UPDATE')
+                    OR has_table_privilege('smartcore_identity_runtime','preview_reviewer_audit','INSERT')
+                    OR has_table_privilege('smartcore_identity_runtime','schema_versions','DELETE') AS granted
+                """);
+            check(!publicRuntimeWrite!.Get<bool>("granted"),
+                "legacy schema migrations do not broaden Identity runtime grants in public");
             check(Secrets.Equal(changed.Get<byte[]>("request_mac"),(await c.One("SELECT request_mac FROM auth_credential_change_intents WHERE id=@id",("id",intent)))!.Get<byte[]>("request_mac")),
                 "legacy oracle removal is one-time and migration replay preserves the new immutable binding");
         }

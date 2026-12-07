@@ -1,0 +1,686 @@
+openapi: 3.1.0
+info:
+  title: SmartCore BFF Business Extension
+  version: "1.4"
+  description: >-
+    Development/Testing-only BFF extension. The browser sends the opaque BFF
+    cookie, CSRF token and a Business resource selector. The BFF resolves its
+    server session, refreshes through the existing BFF core and calls the
+    loopback-only Business read host using a signed service request. Person,
+    role and Identity tokens are never accepted from or returned to the browser.
+servers:
+  - url: /
+paths:
+  /bff/business/read:
+    post:
+      operationId: readAuthorizedBusiness
+      description: >-
+        The businessId is only a resource selector. Identity /me and active
+        Business membership are checked server-side for every request.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId]
+              properties:
+                businessId: { type: string, format: uuid }
+            examples:
+              valid:
+                value: { businessId: "11111111-1111-1111-1111-111111111111" }
+      responses:
+        "200":
+          description: Active authorized Business summary
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+            Set-Cookie:
+              description: >-
+                No new Identity credentials are issued; the existing opaque
+                cookie remains unchanged.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [business]
+                properties:
+                  business:
+                    type: object
+                    additionalProperties: false
+                    required: [id, status, defaultLocale, supportedLocales, displayName, membership, capabilities]
+                    properties:
+                      id: { type: string, format: uuid }
+                      status: { type: string, const: Active }
+                      defaultLocale: { type: string }
+                      supportedLocales: { type: array, items: { type: string } }
+                      displayName: { type: string }
+                      capabilities:
+                        type: array
+                        maxItems: 32
+                        uniqueItems: true
+                        items: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$" }
+                      membership:
+                        type: object
+                        additionalProperties: false
+                        required: [personId]
+                        properties:
+                          personId: { type: string, format: uuid }
+                      organizationId: { type: string, format: uuid }
+        "400":
+          description: Strict request validation failed
+        "401":
+          description: BFF session expired or Identity rejected the access token
+        "403":
+          description: Origin or antiforgery validation failed
+        "404":
+          description: Business is absent or not visible to this Person
+        "413":
+          description: Request exceeded the BFF body limit
+        "415":
+          description: JSON UTF-8 is required
+        "503":
+          description: Identity, Business host or database unavailable; no fallback is used
+  /bff/business/capabilities:
+    post:
+      operationId: configureBusinessCapabilities
+      description: >-
+        The browser supplies a Business resource selector and capability keys.
+        The BFF applies the existing session, Origin and CSRF controls. Business
+        resolves the Person from Identity and permits configuration only for an
+        active owner of that Business; capability definitions and valid
+        selections are checked by SmartCoreBusinessCapability. This changes
+        only Business activation metadata and does not authorize operations.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId, capabilities]
+              properties:
+                businessId: { type: string, format: uuid }
+                capabilities:
+                  type: array
+                  maxItems: 32
+                  uniqueItems: true
+                  items: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$" }
+            examples:
+              composed:
+                value:
+                  businessId: "11111111-1111-1111-1111-111111111111"
+                  capabilities: [SERVICE, COMMERCE]
+      responses:
+        "200":
+          description: The active Business capability activation metadata was updated
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [businessId, capabilities]
+                properties:
+                  businessId: { type: string, format: uuid }
+                  capabilities:
+                    type: array
+                    maxItems: 32
+                    uniqueItems: true
+                    items: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$" }
+        "400": { description: Invalid or unsupported capability selection }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "404": { description: Business is absent, not visible, or actor is not an active owner }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Identity, Business host or database unavailable; no fallback is used }
+  /bff/business/invitations/accept:
+    post:
+      operationId: acceptBusinessInvitation
+      description: >-
+        The BFF resolves the existing Identity session and sends only the
+        invitation bearer token to Business. Business binds acceptance to the
+        authenticated Person and returns the authorized Business resource
+        selector; accepting a CUSTOMER invitation does not grant trading
+        access before introducer approval.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+      responses:
+        "200":
+          description: The authenticated Person accepted the invitation
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, idempotent, businessId]
+                properties:
+                  status: { type: string, const: accepted }
+                  idempotent: { type: boolean }
+                  businessId: { type: string, format: uuid }
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "404": { description: Invitation is absent, invalid, expired or revoked }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Identity, Business or database unavailable }
+  /bff/business/customers/relationship-status:
+    post:
+      operationId: readOwnCustomerRelationshipStatus
+      description: >-
+        Business derives the Person from the authenticated Identity session.
+        businessId is only a resource selector; no other Person's relationship
+        data is returned.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId]
+              properties:
+                businessId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The authenticated Person's current relationship status
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [PendingApproval, Active, Rejected, Suspended]
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "404": { description: The authenticated Person has no relationship in this Business }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Identity, Business or database unavailable }
+  /bff/business/customers/introducer-approval:
+    post:
+      operationId: approveIntroducedCustomer
+      description: >-
+        The browser supplies only Business and customer resource selectors.
+        The BFF derives the actor from its existing authenticated session and
+        applies the same-origin, CSRF and private Business service checks.
+        Business permits only the original, still-active introducer to approve
+        their pending CUSTOMER relationship. This includes an active customer
+        who issued the invitation under an owner grant; STAFF and self-approval
+        are not accepted. The operation records its audit and Growth outbox
+        event in the same PostgreSQL transaction.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId, customerPersonId]
+              properties:
+                businessId: { type: string, format: uuid }
+                customerPersonId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The original introducer approved the pending customer relationship
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, idempotent]
+                properties:
+                  status: { type: string, const: approved }
+                  idempotent: { type: boolean }
+        "400":
+          description: Strict request validation failed
+        "401":
+          description: BFF session expired or Identity rejected the access token
+        "403":
+          description: Origin or antiforgery validation failed
+        "409":
+          description: Relationship is absent, belongs to another introducer, or cannot be approved
+        "413":
+          description: Request exceeded the BFF body limit
+        "415":
+          description: JSON UTF-8 is required
+        "503":
+          description: Business or required Growth delivery is unavailable
+  /bff/business/invitations/issue:
+    post:
+      operationId: issueBusinessInvitation
+      description: >-
+        The BFF forwards an exact invitation request using its existing session.
+        Business derives the inviter from Identity and checks active-owner or
+        explicitly granted active-customer permission. A contact-bound
+        invitation stores only an Identity proof commitment; issuance does not
+        deliver a message.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [businessId, purpose, recipientPersonId, expiresAt]
+                  properties:
+                    businessId: { type: string, format: uuid }
+                    purpose: { type: string, enum: [CUSTOMER, STAFF] }
+                    recipientPersonId: { type: string, format: uuid }
+                    expiresAt: { type: string, format: date-time }
+                - type: object
+                  additionalProperties: false
+                  required: [businessId, purpose, recipientProofMethod, recipientContact, expiresAt]
+                  properties:
+                    businessId: { type: string, format: uuid }
+                    purpose: { type: string, enum: [CUSTOMER, STAFF] }
+                    recipientProofMethod: { type: string, enum: [VerifiedMobile, VerifiedEmail] }
+                    recipientContact: { type: string, minLength: 1, maxLength: 254 }
+                    expiresAt: { type: string, format: date-time }
+      responses:
+        "201":
+          description: A one-use invitation was created; the bearer token is returned once and not delivered
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [invitationId, token, expiresAt]
+                properties:
+                  invitationId: { type: string, format: uuid }
+                  token: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+                  expiresAt: { type: string, format: date-time }
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Business or Identity is unavailable }
+  /bff/business/invitations/revoke:
+    post:
+      operationId: revokeBusinessInvitation
+      description: >-
+        Business permits revocation only by the original inviter while the
+        invitation is pending and valid. The browser cannot supply an actor.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId, invitationId]
+              properties:
+                businessId: { type: string, format: uuid }
+                invitationId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The original inviter revoked the pending invitation
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, invitationId]
+                properties:
+                  status: { type: string, const: revoked }
+                  invitationId: { type: string, format: uuid }
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "404": { description: Invitation is absent, expired, used, revoked, or not owned by this inviter }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Business is unavailable }
+  /bff/business/customers/introducer-rejection:
+    post:
+      operationId: rejectIntroducedCustomer
+      description: >-
+        Business permits rejection only by the same, still-active introducer
+        who created the pending customer, including an active customer acting
+        under an owner grant. The change is audited and retries are idempotent.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId, customerPersonId]
+              properties:
+                businessId: { type: string, format: uuid }
+                customerPersonId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The introducer rejected the pending customer relationship
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, idempotent]
+                properties:
+                  status: { type: string, const: rejected }
+                  idempotent: { type: boolean }
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "409": { description: Relationship is absent, belongs to another introducer, or cannot be rejected }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Business is unavailable }
+  /bff/business/customer-invitation-permission:
+    post:
+      operationId: setCustomerInvitationPermission
+      description: >-
+        The BFF derives the owner from the existing Identity session.
+        Business grants or revokes invitation issuance for an active customer
+        in this Business and records the change in its audit log.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId, customerPersonId, enabled]
+              properties:
+                businessId: { type: string, format: uuid }
+                customerPersonId: { type: string, format: uuid }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Permission grant or revocation; repeated state is idempotent
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, idempotent]
+                properties:
+                  status: { type: string, enum: [granted, revoked] }
+                  idempotent: { type: boolean }
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "404": { description: Business or active customer is not available to this owner }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Business is unavailable }
+  /bff/business/customers/introductions:
+    post:
+      operationId: listIntroducedCustomers
+      description: >-
+        Business returns only pending or active relationships introduced by the
+        authenticated, still-active introducer. Identity supplies display name and
+        verified mobile through a private service channel; email and other
+        contact data are never returned to the browser. Active introduced
+        customers also include their invitation-permission state for owner
+        management; only an owner receives permission-management authority.
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          schema: { type: string, const: "https://localhost:7443" }
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema: { type: string, minLength: 32, maxLength: 4096 }
+        - name: Sec-Fetch-Site
+          in: header
+          required: false
+          schema: { type: string, enum: [same-origin, none] }
+      security:
+        - bffSession: []
+          antiforgeryCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [businessId]
+              properties:
+                businessId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Introduced customers and permitted identity details
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [customerPersonIds, customers, canManageInvitationPermissions]
+                properties:
+                  canManageInvitationPermissions: { type: boolean }
+                  customerPersonIds:
+                    type: array
+                    maxItems: 100
+                    items: { type: string, format: uuid }
+                  customers:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [personId, displayName, verifiedMobile, relationshipStatus, invitationPermissionEnabled]
+                      properties:
+                        personId: { type: string, format: uuid }
+                        displayName: { type: string, minLength: 1, maxLength: 120 }
+                        verifiedMobile:
+                          anyOf:
+                            - { type: string, pattern: '^\+989[0-9]{9}$' }
+                            - { type: "null" }
+                        relationshipStatus:
+                          type: string
+                          enum: [PendingApproval, Active]
+                        invitationPermissionEnabled: { type: boolean }
+        "400": { description: Strict request validation failed }
+        "401": { description: BFF session expired or Identity rejected the access token }
+        "403": { description: Origin or antiforgery validation failed }
+        "413": { description: Request exceeded the BFF body limit }
+        "415": { description: JSON UTF-8 is required }
+        "503": { description: Business is unavailable }
+components:
+  securitySchemes:
+    bffSession:
+      type: apiKey
+      in: cookie
+      name: __Host-smartcore-session
+    antiforgeryCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-smartcore-antiforgery
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token

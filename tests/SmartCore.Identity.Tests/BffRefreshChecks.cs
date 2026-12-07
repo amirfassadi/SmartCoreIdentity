@@ -29,7 +29,12 @@ internal static class BffRefreshChecks
             else Interlocked.Add(ref maintenanceFailures,value);
             foreach(var tag in tags)metricReasons.Enqueue(instrument.Name+":"+tag.Key+":"+tag.Value);
         });listener.Start();
-        void Check(bool value,string label){if(!value)throw new Exception("FAIL: "+label);Console.WriteLine("PASS: BFF "+label);count++;}
+        void Check(bool value,string label){if(!value)throw BffRefreshCheckFailureException.AssertionFailed(label);Console.WriteLine("PASS: BFF "+label);count++;}
+        var diagnosticProbe=BffRefreshCheckFailureException.FromException(
+            "process peer launch",new System.ComponentModel.Win32Exception(2));
+        Check(diagnosticProbe.CheckName=="process peer launch"
+            && diagnosticProbe.SafeCause=="child_process_launch_failed_native_code_2",
+            "failure diagnostics retain a safe check name and actionable process-launch cause");
         async Task Reauth(Func<Task> work)
         {try{await work();}catch(BffError e)when(e.Code=="REAUTHENTICATION_REQUIRED"){return;}throw new Exception("Expected BFF reauthentication");}
         try{BffStore.RequireServerVersion(new Version(16,9));throw new Exception("Accepted PostgreSQL 16");}
@@ -39,10 +44,13 @@ internal static class BffRefreshChecks
         catch(ArgumentException){}
         Check(true,"owner budget cannot overlap the next recovery probe interval");
         Check(true,"PostgreSQL 16 is rejected with an explicit startup error and 17 is accepted");
-        var aConfig=new NpgsqlConnectionStringBuilder(connection){ApplicationName="bff-a-test"};
-        var bConfig=new NpgsqlConnectionStringBuilder(connection){ApplicationName="bff-b-test"};
+        var runtimeConnection=Environment.GetEnvironmentVariable("SMARTCORE_TEST_RUNTIME_DB")
+            ?? throw new Exception("Restricted BFF runtime database connection is required.");
+        await using(var migrationStore=new BffStore(connection)) await migrationStore.Migrate();
+        var aConfig=new NpgsqlConnectionStringBuilder(runtimeConnection){ApplicationName="bff-a-test"};
+        var bConfig=new NpgsqlConnectionStringBuilder(runtimeConnection){ApplicationName="bff-b-test"};
         await using var storeA=new BffStore(aConfig.ConnectionString);await using var storeB=new BffStore(bConfig.ConnectionString);
-        await storeA.Migrate();await storeB.Migrate();
+        await storeA.EnsureRuntimeReady();await storeB.EnsureRuntimeReady();
         await using var sql=await db.Source.OpenConnectionAsync();
         await sql.Execute("TRUNCATE bff_sessions CASCADE");
         var macKey=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));var materialKey=Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
@@ -394,34 +402,41 @@ internal static class BffRefreshChecks
             await circuit.Reset();httpMode="normal";
             await Reauth(async()=>{await networkB.RefreshIfDue(cohort[4].Cookie,BffActivity.UserAction);});
             Check(httpCalls==beforeStop,"resetting breaker never clears unmatched dispatch evidence or authorizes retry");
-            BffPeerConfig Config(string cookie,RefreshStage? stage=null)=>new(connection,macKey,materialKey,address+"/",httpKey,receiptKey,Timestamps.Now(clock),cookie,stage);
-            var processes=await Fixture();advance(TimeSpan.FromMinutes(13));var beforeProcesses=httpCalls;
-            await using(var peerA=await BffProcessPeer.Peer.Start(Config(processes.Cookie)))
-            await using(var peerB=await BffProcessPeer.Peer.Start(Config(processes.Cookie)))
+            BffPeerConfig Config(string cookie,RefreshStage? stage=null)=>new(runtimeConnection,macKey,materialKey,address+"/",httpKey,receiptKey,Timestamps.Now(clock),cookie,stage);
+            var processCheck="twenty requests in two independent OS processes make exactly one Identity HTTP rotation";
+            try
             {
-                await Task.WhenAll(peerA.Go(),peerB.Go());
-                var output=await Task.WhenAll(peerA.Line(),peerB.Line());
-                Check(output.All(x=>x=="DONE:"+string.Join(',',Enumerable.Repeat(1,10))) && httpCalls==beforeProcesses+1 && await Generation(processes.Tokens)==1,
-                    "twenty requests in two independent OS processes make exactly one Identity HTTP rotation");
-            }
-            foreach(var stage in Enum.GetValues<RefreshStage>())
-            {
-                var killed=await Fixture();advance(TimeSpan.FromMinutes(13));var beforeKill=httpCalls;
-                await using(var victim=await BffProcessPeer.Peer.Start(Config(killed.Cookie,stage)))
+                var processes=await Fixture();advance(TimeSpan.FromMinutes(13));var beforeProcesses=httpCalls;
+                await using(var peerA=await BffProcessPeer.Peer.Start(Config(processes.Cookie)))
+                await using(var peerB=await BffProcessPeer.Peer.Start(Config(processes.Cookie)))
                 {
-                    await victim.Go();
-                    if(await victim.Line()!="PAUSED:"+stage)throw new Exception("Peer missed requested crash boundary");
-                    await victim.Kill();
+                    await Task.WhenAll(peerA.Go(),peerB.Go());
+                    var output=await Task.WhenAll(peerA.Line(),peerB.Line());
+                    Check(output.All(x=>x=="DONE:"+string.Join(',',Enumerable.Repeat(1,10))) && httpCalls==beforeProcesses+1 && await Generation(processes.Tokens)==1,
+                        processCheck);
                 }
-                await using var survivor=await BffProcessPeer.Peer.Start(Config(killed.Cookie));await survivor.Go();var outcome=await survivor.Line();
-                if(stage is RefreshStage.BeforeDispatch or RefreshStage.SuccessorCommitted)
-                    Check(outcome=="DONE:"+string.Join(',',Enumerable.Repeat(1,10)) && httpCalls==beforeKill+1 && await Generation(killed.Tokens)==1,
-                        "actual process kill at "+stage+" recovers one successor without replay");
-                else
-                    Check(outcome=="ERROR:REAUTHENTICATION_REQUIRED" && httpCalls==beforeKill+(stage==RefreshStage.DispatchCommitted?0:1)
-                        && !(await State(killed.Tokens)).Has("sealed_tokens"),
-                        "actual process kill at "+stage+" releases row lock but retains durable marker; survivor never resends");
+                foreach(var stage in Enum.GetValues<RefreshStage>())
+                {
+                    processCheck="actual process kill at "+stage;
+                    var killed=await Fixture();advance(TimeSpan.FromMinutes(13));var beforeKill=httpCalls;
+                    await using(var victim=await BffProcessPeer.Peer.Start(Config(killed.Cookie,stage)))
+                    {
+                        await victim.Go();
+                        if(await victim.Line()!="PAUSED:"+stage)throw new InvalidOperationException("Peer missed requested crash boundary");
+                        await victim.Kill();
+                    }
+                    await using var survivor=await BffProcessPeer.Peer.Start(Config(killed.Cookie));await survivor.Go();var outcome=await survivor.Line();
+                    if(stage is RefreshStage.BeforeDispatch or RefreshStage.SuccessorCommitted)
+                        Check(outcome=="DONE:"+string.Join(',',Enumerable.Repeat(1,10)) && httpCalls==beforeKill+1 && await Generation(killed.Tokens)==1,
+                            processCheck+" recovers one successor without replay");
+                    else
+                        Check(outcome=="ERROR:REAUTHENTICATION_REQUIRED" && httpCalls==beforeKill+(stage==RefreshStage.DispatchCommitted?0:1)
+                            && !(await State(killed.Tokens)).Has("sealed_tokens"),
+                            processCheck+" releases row lock but retains durable marker; survivor never resends");
+                }
             }
+            catch(BffRefreshCheckFailureException){throw;}
+            catch(Exception error){throw BffRefreshCheckFailureException.FromException(processCheck,error);}
             var lockLogout=await Fixture();var beforeLockLogout=logoutCalls;
             await using(var held=await storeA.Source.OpenConnectionAsync())
             {

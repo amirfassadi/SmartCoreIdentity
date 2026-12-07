@@ -1,15 +1,19 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Npgsql;
 
 namespace SmartCore.Identity;
 
-public sealed class RegistrationService(Database db, Secrets secrets, TimeProvider clock)
+public sealed class RegistrationService(Database db, Secrets secrets, TimeProvider clock, Guid? growthPlatformId = null)
 {
     public async Task<VerificationPending> Start(StartRegistration request, string key)
     {
         var (kind, contact) = Input.Validate(request, key);
+        if (request.PlatformReferralToken is not null && growthPlatformId is null)
+            throw new ApiError(503, "PLATFORM_REFERRAL_UNAVAILABLE");
         var now = Timestamps.Now(clock);
-        var fingerprint = secrets.Mac("start", kind, contact, request.DisplayName.Trim(), request.Password, request.BindingSecret);
+        var fingerprint = secrets.Mac("start", kind, contact, request.DisplayName.Trim(), request.Password,
+            request.BindingSecret, request.PlatformReferralToken ?? "");
         await using var connection = await db.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await connection.Execute("SELECT pg_advisory_xact_lock(hashtextextended(@key,0))", ("key", "start:" + key));
@@ -30,11 +34,16 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
         var hash = await Secrets.HashPassword(request.Password);
         await connection.Execute("""
             INSERT INTO verification_sessions(id,idempotency_key,request_mac,binding_mac,code_mac,contact_kind,contact,
-              display_name,sealed_password,expires_at,created_at,last_sent_at)
-            VALUES(@id,@key,@request,@binding,@code,@kind,@contact,@name,@password,@expiry,@now,@now)
+              display_name,sealed_password,expires_at,created_at,last_sent_at,
+              referral_token_digest,sealed_growth_referral_token)
+            VALUES(@id,@key,@request,@binding,@code,@kind,@contact,@name,@password,@expiry,@now,@now,
+              @referralDigest,@sealedReferral)
             """,("id",id),("key",key),("request",fingerprint),("binding",secrets.Mac("binding",id,request.BindingSecret)),
             ("code",secrets.Mac("otp",id,code)),("kind",kind),("contact",contact),("name",request.DisplayName.Trim()),
-            ("password",secrets.Seal(hash,"verification:"+id)),("expiry",expiry),("now",now));
+            ("password",secrets.Seal(hash,"verification:"+id)),("expiry",expiry),("now",now),
+            ("referralDigest",request.PlatformReferralToken is null ? null : SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.PlatformReferralToken))),
+            ("sealedReferral",request.PlatformReferralToken is null ? null
+                : secrets.Seal(request.PlatformReferralToken,"registration-referral:"+id)));
         await EnqueueCode(connection,id,code,expiry,now);
         await transaction.CommitAsync();
         return new(id, expiry);
@@ -92,7 +101,10 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
         {
             // A newly verified attempt NEVER substitutes its password into an existing registration.
             // Keep bounded proof only for the distinct setup request; never transfer the losing password.
-            await connection.Execute("UPDATE verification_sessions SET setup_registration_id=@target,sealed_password=NULL,request_mac=NULL WHERE id=@id",("target",person.Get<Guid>("registration_id")),("id",request.VerificationSessionId));
+            await connection.Execute("""
+                UPDATE verification_sessions SET setup_registration_id=@target,sealed_password=NULL,request_mac=NULL,
+                  referral_token_digest=NULL,sealed_growth_referral_token=NULL WHERE id=@id
+                """,("target",person.Get<Guid>("registration_id")),("id",request.VerificationSessionId));
             await connection.Execute("UPDATE delivery_outbox SET sealed_code=NULL WHERE verification_id=@id",("id",request.VerificationSessionId));
             await transaction.CommitAsync();
             throw new ApiError(409,"CONTACT_UNAVAILABLE") {NextAction=person.Get<string>("status")=="PendingCredential"?"RequestSetup":"SignIn"};
@@ -110,7 +122,23 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
             VALUES(@id,@person,@organization,@membership,@now,@material,@expiry)
             """,("id",registrationId),("person",personId),("organization",organizationId),("membership",membershipId),
             ("now",now),("material",material),("expiry",now.AddMinutes(15)));
-        await connection.Execute("UPDATE verification_sessions SET registration_id=@registration,sealed_password=NULL WHERE id=@id",("registration",registrationId),("id",request.VerificationSessionId));
+        if (row.Has("referral_token_digest"))
+        {
+            if (growthPlatformId is null || !row.Has("sealed_growth_referral_token"))
+                throw new InvalidOperationException("Growth referral registration evidence is incomplete.");
+            var referralToken = secrets.Open(
+                row.Get<byte[]>("sealed_growth_referral_token"),
+                "registration-referral:" + request.VerificationSessionId);
+            await GrowthAttributionOutbox.EnqueuePlatformReferralAcceptance(
+                connection, registrationId, personId, growthPlatformId.Value,
+                row.Get<byte[]>("referral_token_digest"), referralToken, secrets, now);
+        }
+        await connection.Execute("""
+            UPDATE verification_sessions
+            SET registration_id=@registration,sealed_password=NULL,
+                referral_token_digest=NULL,sealed_growth_referral_token=NULL
+            WHERE id=@id
+            """,("registration",registrationId),("id",request.VerificationSessionId));
         await connection.Execute("UPDATE delivery_outbox SET sealed_code=NULL WHERE verification_id=@id",("id",request.VerificationSessionId));
         await connection.Execute("INSERT INTO workflow_jobs(registration_id,next_attempt_at) VALUES(@id,@now)",("id",registrationId),("now",now));
         await Event(connection,registrationId,"OrganizationCreated","Organization",organizationId,now,

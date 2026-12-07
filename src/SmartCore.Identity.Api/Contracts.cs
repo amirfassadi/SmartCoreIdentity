@@ -3,8 +3,10 @@ using System.Text.RegularExpressions;
 
 namespace SmartCore.Identity;
 
-public sealed record StartRegistration(string? Email, string? Mobile, string Password, string DisplayName, string BindingSecret);
+public sealed record StartRegistration(string? Email, string? Mobile, string Password, string DisplayName, string BindingSecret,
+    string? PlatformReferralToken = null);
 public sealed record VerifyRegistration(string VerificationSessionId, string Code, string BindingSecret);
+public sealed record PlatformReferralAcceptRequest(string Token);
 public sealed record ResendVerification(string VerificationSessionId, string BindingSecret);
 public sealed record CompleteRegistration(string SetupChallengeId, string Code, string BindingSecret, string NewPassword);
 public sealed record SetupPending(string SetupChallengeId, DateTimeOffset ExpiresAt, string Status = "Accepted");
@@ -26,11 +28,23 @@ public static class Input
     { if (!valid) throw new ApiError(status, code); }
     public static bool Secret(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{43}\z");
     public static bool Id(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{32,128}\z");
+    public static bool PlatformReferralToken(string? value)
+    {
+        if (value is null || !Regex.IsMatch(value, @"\A[A-Za-z0-9_-]{43}\z")) return false;
+        try
+        {
+            var decoded = Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/') + "=");
+            return decoded.Length == 32
+                && Convert.ToBase64String(decoded).TrimEnd('=').Replace('+', '-').Replace('/', '_') == value;
+        }
+        catch (FormatException) { return false; }
+    }
     public static (string Kind, string Contact) Validate(StartRegistration request, string idempotencyKey)
     {
         Require(Id(idempotencyKey) && Secret(request.BindingSecret));
         Require(request.Password is { Length: >= 15 and <= 128 });
         Require(!string.IsNullOrWhiteSpace(request.DisplayName) && request.DisplayName.Length <= 100);
+        Require(request.PlatformReferralToken is null || PlatformReferralToken(request.PlatformReferralToken));
         return Contact(request.Email,request.Mobile);
     }
     public static (string Kind,string Contact) Contact(string? emailInput,string? mobileInput)

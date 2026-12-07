@@ -124,6 +124,7 @@ def environments(config, connection=None):
     connection = connection or f"Host=127.0.0.1;Port=55437;Database=identity_private;Username=identity_private;Password={config['db']}"
     identity = {**base_env(), 'ASPNETCORE_ENVIRONMENT': 'Development', 'ASPNETCORE_URLS': 'http://127.0.0.1:5157',
                 'ConnectionStrings__Identity': connection,
+                'ConnectionStrings__IdentityMigration': connection,
                 'Identity__MacKey': config['mac'], 'Identity__MaterialKey': config['material'],
                 'Identity__AccessSigningKey': config['signing'], 'Identity__BffClientKey': config['client'],
                 'Identity__RefreshReceiptKey': config['receipt'], 'Identity__DevInboxKey': config['inbox'],

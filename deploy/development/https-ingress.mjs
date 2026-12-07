@@ -6,6 +6,25 @@ import {pathToFileURL} from 'node:url';
 
 const authCookies = ['__Host-smartcore-session', '__Host-smartcore-antiforgery', '__Host-smartcore-registration', '__Host-smartcore-reset'];
 const sharedHeaders = ['accept','accept-language','content-type','origin','sec-fetch-site','sec-fetch-mode','sec-fetch-dest','user-agent'];
+const idempotentBffWrites = new Set([
+  '/bff/business/create',
+  '/bff/business/capabilities',
+  '/bff/business/catalog-items/create',
+  '/bff/business/purchase-references/create',
+  '/bff/business/manual-rates/publish',
+  '/bff/inventory/items/register',
+  '/bff/inventory/events/record',
+]);
+const arazStaticPaths = new Set([
+  '/',
+  '/index.html',
+  '/app.js',
+  '/favicon.svg',
+  '/smartcore.css',
+  '/styles.css',
+  '/fonts/vazirmatn-arabic.woff2',
+  '/fonts/vazirmatn-latin.woff2',
+]);
 const hopHeaders = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer','transfer-encoding','upgrade']);
 function backend(value) {
   const url = new URL(value);
@@ -43,9 +62,9 @@ function error(response,status,code) {
   response.writeHead(status,{'connection':'close','content-length':String(Buffer.byteLength(JSON.stringify(body))),'content-type':'application/json; charset=utf-8','cache-control':'no-store',...(status===503?{'retry-after':'60'}:{})});
   response.end(JSON.stringify(body));
 }
-export function createIngress({origin,nextOrigin,bffOrigins,key,cert,timeout=45000}) {
+export function createIngress({origin,nextOrigin,bffOrigins,key,cert,timeout=45000,arazWebEnabled=false}) {
   const external=new URL(origin);
-  if(external.protocol!=='https:' || !['localhost','127.0.0.1','[::1]'].includes(external.hostname) || external.pathname!=='/' || external.username || external.password || external.search || external.hash)throw new Error('Development HTTPS loopback origin required');
+  if(external.protocol!=='https:' || !['localhost','127.0.0.1','127.0.0.2','[::1]'].includes(external.hostname) || external.pathname!=='/' || external.username || external.password || external.search || external.hash)throw new Error('Development HTTPS loopback origin required');
   const next=backend(nextOrigin), peers=bffOrigins.map(backend);if(peers.length!==2)throw new Error('Two private BFF peers required');
   let turn=0;
   const server=https.createServer({key,cert,minVersion:'TLSv1.2'},async (request,response)=>{
@@ -63,9 +82,16 @@ export function createIngress({origin,nextOrigin,bffOrigins,key,cert,timeout=450
     }catch{error(response,400,'VALIDATION_FAILED');return;}
     if(['/auth','/dev','/operator'].some(prefix=>path===prefix || path.startsWith(prefix+'/'))){error(response,404,'NOT_FOUND');return;}
     const bff=path==='/bff' || path.startsWith('/bff/');
-    const target=bff?peers[turn++%peers.length]:next;
+    const arazStatic=arazWebEnabled && arazStaticPaths.has(path);
+    const target=bff || arazStatic || path==='/health/ready'?peers[turn++%peers.length]:next;
     const headers={host:target.host,'x-forwarded-host':external.host,'x-forwarded-proto':'https','x-forwarded-for':request.socket.remoteAddress};
-    for(const name of [...sharedHeaders,...(bff?['x-csrf-token']:['rsc','next-router-state-tree','next-router-prefetch','next-url'])])if(request.headers[name]!==undefined)headers[name]=request.headers[name];
+    const forwardedHeaders = [
+      ...sharedHeaders,
+      ...(bff
+        ? ['x-csrf-token', ...(idempotentBffWrites.has(path) ? ['idempotency-key'] : [])]
+        : ['rsc','next-router-state-tree','next-router-prefetch','next-url']),
+    ];
+    for(const name of forwardedHeaders)if(request.headers[name]!==undefined)headers[name]=request.headers[name];
     const cookie=cookieRequest(request.headers.cookie,bff);if(cookie)headers.cookie=cookie;
     const chunks=[];let used=0;
     try {
@@ -98,7 +124,7 @@ export function createIngress({origin,nextOrigin,bffOrigins,key,cert,timeout=450
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   if(!['Development','Testing'].includes(process.env.SMARTCORE_INGRESS_ENVIRONMENT))throw new Error('Development/test ingress only');
   const origin=process.env.SMARTCORE_INGRESS_ORIGIN ?? 'https://localhost:7443';
-  const server=createIngress({origin,nextOrigin:process.env.SMARTCORE_NEXT_ORIGIN??'http://127.0.0.1:3181',bffOrigins:(process.env.SMARTCORE_BFF_ORIGINS??'http://127.0.0.1:5171,http://127.0.0.1:5172').split(','),key:await readFile(process.env.SMARTCORE_TLS_KEY),cert:await readFile(process.env.SMARTCORE_TLS_CERT)});
+  const server=createIngress({origin,nextOrigin:process.env.SMARTCORE_NEXT_ORIGIN??'http://127.0.0.1:3181',bffOrigins:(process.env.SMARTCORE_BFF_ORIGINS??'http://127.0.0.1:5171,http://127.0.0.1:5172').split(','),key:await readFile(process.env.SMARTCORE_TLS_KEY),cert:await readFile(process.env.SMARTCORE_TLS_CERT),arazWebEnabled:process.env.SMARTCORE_ARAZ_WEB_ENABLED==='true'});
   server.listen(Number(new URL(origin).port||443),'127.0.0.1');
   for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>server.close(()=>process.exit(0)));
 }

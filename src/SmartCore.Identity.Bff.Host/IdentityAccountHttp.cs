@@ -36,11 +36,13 @@ public sealed class IdentityAccountHttp(HostConfiguration configuration) : IDisp
     {
         using var request = Request(HttpMethod.Get, "me");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
-        request.Headers.Add("X-Bff-Subject", Subject("bff-admission-session-v1", session.ToString("D")));
+        request.Headers.Add("X-Bff-Subject", AdmissionSubject(session));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
         await Check(response, false, cancellation);
         var person = await Read<SelfPerson>(response, cancellation); Validate(person); return person;
     }
+    public string AdmissionSubject(Guid identitySession)
+        => Subject("bff-admission-session-v1", identitySession.ToString("D"));
     private string Subject(string purpose, string value) => Convert.ToBase64String(configuration.SessionSecrets.Mac(purpose, value)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     private HttpRequestMessage Request(HttpMethod method, string path)
     {

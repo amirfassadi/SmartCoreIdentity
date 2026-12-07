@@ -13,7 +13,7 @@ internal static class BrowserSessionFixture
         if(Environment.GetEnvironmentVariable("SMARTCORE_TEST_ALLOW_RESET") != "yes") throw new Exception("Disposable database opt-in required");
         var config=JsonSerializer.Deserialize<Configuration>((await Console.In.ReadLineAsync())!)!;
         if(config.Status is not ("Active" or "Closed" or "Expired" or "LogoutRequested" or "CloseExisting" or "LogoutExisting" or "Advance" or "HideLookup" or "RestoreLookup"))throw new Exception("Unknown fixture state");
-        await using var store=new BffStore(config.Connection);await store.Migrate();
+        await using var store=new BffStore(config.Connection);await store.EnsureRuntimeReady();
         if(config.Status is "HideLookup" or "RestoreLookup") {
             await using var sql=await store.Source.OpenConnectionAsync();
             await sql.Execute(config.Status=="HideLookup" ? "ALTER TABLE bff_sessions RENAME COLUMN cookie_mac TO cookie_mac_guard_probe" : "ALTER TABLE bff_sessions RENAME COLUMN cookie_mac_guard_probe TO cookie_mac");

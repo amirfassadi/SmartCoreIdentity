@@ -1,0 +1,125 @@
+{
+  "contract": "smartcore.identity.invitation-contact-proof",
+  "version": 1,
+  "owner": "SmartCoreIdentity",
+  "audience": "smartcore-business-invitation-acceptance-v1",
+  "environment": "Development/Testing only until Identity release gates are approved",
+  "serviceAuthentication": {
+    "transport": "private loopback HTTPS or private service network",
+    "header": "X-Invitation-Proof-Service-Key",
+    "keyConfiguration": "Identity:InvitationProofServiceKey",
+    "keyMustDifferFrom": [
+      "Identity:BffClientKey",
+      "Identity:AccessSigningKey",
+      "Identity:MacKey",
+      "Identity:MaterialKey"
+    ]
+  },
+  "operations": {
+    "commitment": {
+      "method": "POST",
+      "path": "/internal/invitation-contact-proofs/commitment",
+      "request": {
+        "method": "VerifiedMobile | VerifiedEmail",
+        "contact": "Exact target supplied by trusted Business service; never a browser proof"
+      },
+      "response": {
+        "version": 1,
+        "method": "VerifiedMobile | VerifiedEmail",
+        "contactCommitment": "base64url(HMAC-SHA-256(Identity MacKey, domain=business-invitation-contact-v1, method, Identity-canonical contact))"
+      },
+      "privacy": "Does not query accounts or disclose whether the contact belongs to a Person."
+    },
+    "issue": {
+      "method": "POST",
+      "path": "/internal/invitation-contact-proofs/issue",
+      "authentication": "Identity access token for the current BFF session plus service key",
+      "request": {
+        "invitationId": "UUID",
+        "businessId": "UUID",
+        "purpose": "CUSTOMER | STAFF",
+        "audience": "smartcore-business-invitation-acceptance-v1"
+      },
+      "response": {
+        "version": 1,
+        "proof": "Short-lived signed assertion; server-to-server only",
+        "proofId": "UUID jti",
+        "expiresAt": "UTC timestamp; no more than 60 seconds after issuance"
+      }
+    },
+    "verify": {
+      "method": "POST",
+      "path": "/internal/invitation-contact-proofs/verify",
+      "authentication": "The same currently active Identity session used to issue the proof plus service key",
+      "request": {
+        "proof": "Signed assertion",
+        "invitationId": "UUID",
+        "businessId": "UUID",
+        "purpose": "CUSTOMER | STAFF",
+        "audience": "smartcore-business-invitation-acceptance-v1"
+      },
+      "response": {
+        "version": 1,
+        "proofId": "UUID jti",
+        "personId": "Identity Person UUID",
+        "sessionId": "Identity session UUID",
+        "invitationId": "UUID",
+        "businessId": "UUID",
+        "purpose": "CUSTOMER | STAFF",
+        "audience": "smartcore-business-invitation-acceptance-v1",
+        "method": "VerifiedMobile | VerifiedEmail",
+        "contactCommitment": "Identity-keyed commitment; no raw contact",
+        "expiresAt": "UTC timestamp"
+      }
+    }
+  },
+  "assertion": {
+    "format": "JWT signed by existing Identity AccessTokens primitive",
+    "algorithm": "HS256",
+    "issuer": "smartcore-development-identity",
+    "audience": "smartcore-business-invitation-acceptance-v1",
+    "claims": [
+      "sub",
+      "sid",
+      "epoch",
+      "client",
+      "jti",
+      "invitation_id",
+      "business_id",
+      "purpose",
+      "contact_method",
+      "contact_commitment",
+      "iat",
+      "exp"
+    ],
+    "lifetimeSecondsMaximum": 60,
+    "contactSource": "Identity's existing Ready registration record; contacts are created only after the existing verification flow. No caller-supplied verified flag or contact is accepted during issue/verify."
+  },
+  "businessResponsibilities": [
+    "Resolve invitationId, businessId, purpose, recipientPersonId or recipient contact commitment from the token-matched Business invitation, not from browser claims.",
+    "For Person-bound invitations require the asserted Person to equal recipientPersonId.",
+    "For contact-bound invitations require both method and Identity contact commitment to equal the stored target commitment.",
+    "Recheck the live Identity session at verification time; logout, revocation, idle expiry, absolute expiry or credential fencing rejects acceptance.",
+    "Persist proofId/jti, invitation consumption, audit and the product relationship in one Business PostgreSQL transaction.",
+    "Use the same proofId for idempotent retry; a replay cannot create a second relationship. A database rollback leaves the invite usable for a retry while the proof remains valid, or a fresh proof can be issued from a still-active session."
+  ],
+  "errors": {
+    "invalidSession": "401 UNAUTHORIZED",
+    "invalidProofOrBinding": "401 INVITATION_PROOF_REJECTED",
+    "invalidContactInput": "400 INVALID_INVITATION",
+    "serviceUnavailable": "503 IDENTITY_UNAVAILABLE",
+    "enumeration": "No error reveals whether another account or contact exists."
+  },
+  "trustBoundary": {
+    "browser": "May submit only the bearer invitation token. It cannot provide actor, PersonId, verified contact, proof, purpose, business authorization or acceptance result.",
+    "bff": "Enforces active opaque session, exact origin, CSRF and same-origin transport; loads credentials only from its server-side session store.",
+    "identity": "Owns authenticated actor, verified contact, commitment and signed proof.",
+    "business": "Owns invitation validity, recipient matching, purpose/business policy, one-use state, audit and relationship creation.",
+    "atomicity": "The signed proof is stateless and Identity and Business do not share a transaction. Business's final proof-use record, invitation consumption and relationship are atomic only within Business PostgreSQL. Identity session/proof verification is an online prerequisite, not a distributed transaction."
+  },
+  "storage": {
+    "proof": "Never written to logs, public files, cookies, localStorage or sessionStorage.",
+    "rawContact": "Not stored by Identity proof operations or included in the assertion; Business stores only the Identity-keyed contact commitment for contact-bound invitations.",
+    "rawInvitationToken": "Persist only its SHA-256 digest in Business; accept through a URL fragment and clear it from browser history before submission."
+  }
+}
