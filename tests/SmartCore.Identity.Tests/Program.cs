@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using SmartCore.Identity;
 
+if(args.Contains("--bff-migration-acceptance")){await BffMigrationAcceptance.Run();return;}
+
 if(args.Contains("--browser-recovery-fixture")){await BrowserRecoveryFixture.Run();return;}
 
 if(args.Contains("--browser-registration-fixture")){await BrowserRegistrationFixture.Run();return;}
