@@ -115,7 +115,9 @@ app.MapGet("/bff/preview-capabilities", () => Results.Ok(new
     businessCapabilityConfigurationEnabled = configuration.BusinessCapabilityConfigurationEnabled,
     inventoryWriteEnabled = configuration.InventoryWriteEnabled,
     commerceCatalogEnabled = configuration.CommerceCatalogEnabled,
-    tradingEnabled = configuration.TradingManualRatesEnabled
+    tradingEnabled = configuration.TradingManualRatesEnabled,
+    businessCustomerAdminEnabled = configuration.BusinessReadEnabled,
+    purchaseDocumentsEnabled = configuration.CommerceCatalogEnabled
 }));
 if (configuration.ArazWebRoot is { } arazWebRoot)
 {

@@ -29,6 +29,12 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         ["/bff/business/customers/introducer-rejection"] = "POST",
         ["/bff/business/customers/introductions"] = "POST",
         ["/bff/business/customers/relationship-status"] = "POST",
+        ["/bff/business/customers/list"] = "POST",
+        ["/bff/business/customers/detail"] = "POST",
+        ["/bff/business/customers/trade-access"] = "POST",
+        ["/bff/business/purchase-documents/create"] = "POST",
+        ["/bff/business/purchase-documents/list"] = "POST",
+        ["/bff/business/purchase-documents/read"] = "POST",
         ["/bff/business/catalog-items/create"] = "POST",
         ["/bff/business/catalog-items/read"] = "POST",
         ["/bff/business/purchase-references/create"] = "POST",
@@ -110,6 +116,18 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                         ? ValidBusinessReadBody(json.RootElement)
                     : path == "/bff/business/customers/relationship-status"
                         ? ValidBusinessReadBody(json.RootElement)
+                    : path == "/bff/business/customers/list"
+                        ? ValidBusinessReadBody(json.RootElement)
+                    : path == "/bff/business/customers/detail"
+                        ? ValidBusinessCustomerDetailBody(json.RootElement)
+                    : path == "/bff/business/customers/trade-access"
+                        ? ValidBusinessCustomerTradeAccessBody(json.RootElement)
+                    : path == "/bff/business/purchase-documents/create"
+                        ? ValidPurchaseDocumentCreateBody(json.RootElement)
+                    : path == "/bff/business/purchase-documents/list"
+                        ? ValidBusinessReadBody(json.RootElement)
+                    : path == "/bff/business/purchase-documents/read"
+                        ? ValidBusinessDocumentReadBody(json.RootElement)
                     : path == "/bff/business/catalog-items/create"
                         ? ValidCommerceCatalogCreateBody(json.RootElement)
                     : path == "/bff/business/catalog-items/read"
@@ -164,6 +182,37 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                     context.Items["business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
                 if (path == "/bff/business/customers/relationship-status")
                     context.Items["business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                if (path is "/bff/business/customers/list")
+                    context.Items["business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                if (path is "/bff/business/customers/detail" or "/bff/business/customers/trade-access") {
+                    context.Items["business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                    context.Items["business-customer-person-id"] =
+                        Guid.Parse(json.RootElement.GetProperty("personId").GetString()!);
+                }
+                if (path == "/bff/business/customers/trade-access") {
+                    context.Items["trade-access-command"] = json.RootElement.Clone();
+                    context.Items["trade-access-request-id"] = json.RootElement.GetProperty("requestId").GetString()!;
+                }
+                if (path == "/bff/business/purchase-documents/create") {
+                    context.Items["catalog-business-id"] =
+                        Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                    context.Items["purchase-document-input"] = json.RootElement.Clone();
+                    try {
+                        context.Items["purchase-document-idempotency-key"] = InventoryIdempotencyKey(context);
+                    } catch (JsonException) {
+                        await Error(context, 400, "VALIDATION_FAILED");
+                        return;
+                    }
+                }
+                if (path == "/bff/business/purchase-documents/list")
+                    context.Items["catalog-business-id"] =
+                        Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                if (path == "/bff/business/purchase-documents/read") {
+                    context.Items["catalog-business-id"] =
+                        Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                    context.Items["purchase-document-id"] =
+                        Guid.Parse(json.RootElement.GetProperty("documentId").GetString()!);
+                }
                 if (path == "/bff/business/catalog-items/create") {
                     context.Items["catalog-business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
                     context.Items["catalog-item"] = json.RootElement.GetProperty("item").Clone();
@@ -291,6 +340,36 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                         await commerceCatalog.ReadCurrentManualRate(context, businessId, input);
                     else
                         await commerceCatalog.ReadManualRateHistory(context, businessId, input);
+                    return;
+                }
+                if (path is "/bff/business/customers/list" or "/bff/business/customers/detail"
+                    or "/bff/business/customers/trade-access") {
+                    if (!configuration.BusinessReadEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
+                    var customerBusinessId = (Guid)context.Items["business-id"]!;
+                    if (path == "/bff/business/customers/list")
+                        await businessRead.ListCustomers(context, customerBusinessId);
+                    else if (path == "/bff/business/customers/detail")
+                        await businessRead.GetCustomer(context, customerBusinessId,
+                            (Guid)context.Items["business-customer-person-id"]!);
+                    else
+                        await businessRead.SetTradeAccess(context, customerBusinessId,
+                            (Guid)context.Items["business-customer-person-id"]!,
+                            (JsonElement)context.Items["trade-access-command"]!,
+                            (string)context.Items["trade-access-request-id"]!);
+                    return;
+                }
+                if (path.StartsWith("/bff/business/purchase-documents/", StringComparison.Ordinal)) {
+                    if (!configuration.CommerceCatalogEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
+                    var documentBusinessId = (Guid)context.Items["catalog-business-id"]!;
+                    if (path == "/bff/business/purchase-documents/create")
+                        await commerceCatalog.CreatePurchaseDocument(context, documentBusinessId,
+                            (JsonElement)context.Items["purchase-document-input"]!,
+                            (string)context.Items["purchase-document-idempotency-key"]!);
+                    else if (path == "/bff/business/purchase-documents/read")
+                        await commerceCatalog.ReadPurchaseDocument(context, documentBusinessId,
+                            (Guid)context.Items["purchase-document-id"]!);
+                    else
+                        await commerceCatalog.ListPurchaseDocuments(context, documentBusinessId);
                     return;
                 }
                 if (path == "/bff/business/list") await businessRead.List(context);
@@ -512,6 +591,84 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
             && customerPersonId != Guid.Empty
             && body.TryGetProperty("enabled", out var enabledValue)
             && enabledValue.ValueKind is JsonValueKind.True or JsonValueKind.False;
+    }
+    private static bool ValidBusinessCustomerDetailBody(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return false;
+        var properties = body.EnumerateObject().ToArray();
+        return properties.Length == 2
+            && properties.All(property => property.Name is "businessId" or "personId")
+            && ValidUuid(body.GetProperty("businessId"))
+            && ValidUuid(body.GetProperty("personId"));
+    }
+    private static bool ValidBusinessCustomerTradeAccessBody(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return false;
+        var names = body.EnumerateObject().Select(property => property.Name).ToArray();
+        if (names.Length != 6 || names.Distinct(StringComparer.Ordinal).Count() != 6
+            || names.Any(name => name is not ("businessId" or "personId" or "requestId"
+                or "action" or "reasonCode" or "reasonText"))) return false;
+        if (!ValidUuid(body.GetProperty("businessId")) || !ValidUuid(body.GetProperty("personId"))
+            || !ValidUuid(body.GetProperty("requestId"))) return false;
+        var action = body.GetProperty("action");
+        var reasonCode = body.GetProperty("reasonCode");
+        var reasonText = body.GetProperty("reasonText");
+        return action.ValueKind == JsonValueKind.String && action.GetString() is "SUSPEND" or "RESUME"
+            && reasonCode.ValueKind == JsonValueKind.String
+            && reasonCode.GetString() is "OWNER_DECISION" or "CUSTOMER_REQUEST" or "COMPLIANCE" or "CORRECTION"
+            && reasonText.ValueKind == JsonValueKind.String
+            && reasonText.GetString() is { Length: >= 8 and <= 500 } text && !text.Any(char.IsControl);
+    }
+    private static bool ValidBusinessDocumentReadBody(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return false;
+        var properties = body.EnumerateObject().ToArray();
+        return properties.Length == 2
+            && properties.All(property => property.Name is "businessId" or "documentId")
+            && ValidUuid(body.GetProperty("businessId"))
+            && ValidUuid(body.GetProperty("documentId"));
+    }
+    private static bool ValidPurchaseDocumentCreateBody(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return false;
+        var names = body.EnumerateObject().Select(property => property.Name).ToArray();
+        if (names.Length != 12 || names.Distinct(StringComparer.Ordinal).Count() != 12
+            || names.Any(name => name is not ("businessId" or "documentType" or "documentReference"
+                or "sourceOrigin" or "purchaseDate" or "itemCode" or "referenceType" or "referenceCode"
+                or "quantity" or "basis" or "currency" or "owner"))) return false;
+        if (!ValidUuid(body.GetProperty("businessId"))) return false;
+        bool Text(string name, int min, int max) => body.GetProperty(name).ValueKind == JsonValueKind.String
+            && body.GetProperty(name).GetString() is { } value
+            && value.Length >= min && value.Length <= max && !value.Any(char.IsControl);
+        if (!(body.GetProperty("documentType").GetString() is "OPENING" or "PURCHASE")
+            || !Text("documentReference", 3, 64) || !Text("sourceOrigin", 2, 200)
+            || !Text("itemCode", 1, 64) || !Text("quantity", 1, 32)
+            || !(body.GetProperty("currency").GetString() is "IRR" or "TOMAN")) return false;
+        var purchaseDate = body.GetProperty("purchaseDate");
+        if (purchaseDate.ValueKind != JsonValueKind.String
+            || !Regex.IsMatch(purchaseDate.GetString() ?? "", @"\A\d{4}-\d{2}-\d{2}\z")) return false;
+        var basis = body.GetProperty("basis");
+        if (basis.ValueKind != JsonValueKind.Object) return false;
+        var basisNames = basis.EnumerateObject().Select(property => property.Name).ToArray();
+        if (basisNames.Length != 2 || basisNames.Any(name => name is not ("type" or "amount"))) return false;
+        if (!(basis.GetProperty("type").GetString() is "TOTAL_AMOUNT" or "UNIT_PRICE")
+            || basis.GetProperty("amount").ValueKind != JsonValueKind.String
+            || !Regex.IsMatch(basis.GetProperty("amount").GetString() ?? "", @"\A[1-9][0-9]{0,17}\z")) return false;
+        var owner = body.GetProperty("owner");
+        if (owner.ValueKind != JsonValueKind.Object) return false;
+        var ownerNames = owner.EnumerateObject().Select(property => property.Name).ToArray();
+        if (ownerNames.Length != 2 || ownerNames.Any(name => name is not ("type" or "id"))) return false;
+        if (owner.GetProperty("type").GetString() != "BUSINESS" || !ValidUuid(owner.GetProperty("id"))) return false;
+        if (owner.GetProperty("id").GetString()!.ToLowerInvariant()
+            != body.GetProperty("businessId").GetString()!.ToLowerInvariant()) return false;
+        var referenceType = body.GetProperty("referenceType");
+        var referenceCode = body.GetProperty("referenceCode");
+        var hasType = referenceType.ValueKind != JsonValueKind.Null;
+        var hasCode = referenceCode.ValueKind != JsonValueKind.Null;
+        if (hasType != hasCode) return false;
+        return !hasType || referenceType.GetString() is "LOT" or "UNIQUE_PIECE"
+            && referenceCode.ValueKind == JsonValueKind.String
+            && Regex.IsMatch(referenceCode.GetString() ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z");
     }
     private static string InventoryIdempotencyKey(HttpContext context)
     {

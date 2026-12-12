@@ -436,6 +436,114 @@ public sealed class BusinessReadHttp : IDisposable
         return result;
     }
 
+    public async Task<JsonElement> ListCustomers(Guid businessId, string accessToken, Guid identitySession,
+        CancellationToken cancellation)
+    {
+        if (client is null || serviceKey is null)
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        if (businessId == Guid.Empty || accessToken.Length is < 1 or > 4096)
+            throw new BusinessReadRejection(400, "INVALID_REQUEST");
+        using var response = await Send($"/v1/businesses/{businessId:D}/customers",
+            accessToken, identitySession, cancellation);
+        var bytes = await ReadBounded(response, cancellation);
+        if (response.StatusCode != HttpStatusCode.OK) throw ReadFailure(response, bytes);
+        if (response.Content.Headers.ContentType?.MediaType != "application/json")
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        JsonElement result;
+        try { result = JsonDocument.Parse(bytes).RootElement.Clone(); }
+        catch (JsonException) { throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE"); }
+        if (!result.TryGetProperty("customers", out var customers) || customers.ValueKind != JsonValueKind.Array
+            || customers.GetArrayLength() > 200 || !CustomersValid(customers))
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        return result;
+    }
+
+    public async Task<JsonElement> GetCustomer(Guid businessId, Guid customerPersonId, string accessToken,
+        Guid identitySession, CancellationToken cancellation)
+    {
+        if (client is null || serviceKey is null)
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        if (businessId == Guid.Empty || customerPersonId == Guid.Empty || accessToken.Length is < 1 or > 4096)
+            throw new BusinessReadRejection(400, "INVALID_REQUEST");
+        using var response = await Send($"/v1/businesses/{businessId:D}/customers/{customerPersonId:D}",
+            accessToken, identitySession, cancellation);
+        var bytes = await ReadBounded(response, cancellation);
+        if (response.StatusCode != HttpStatusCode.OK) throw ReadFailure(response, bytes);
+        if (response.Content.Headers.ContentType?.MediaType != "application/json")
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        JsonElement result;
+        try { result = JsonDocument.Parse(bytes).RootElement.Clone(); }
+        catch (JsonException) { throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE"); }
+        if (!result.TryGetProperty("customer", out var customer)
+            || !customer.TryGetProperty("personId", out var personId) || personId.ValueKind != JsonValueKind.String
+            || !Guid.TryParseExact(personId.GetString(), "D", out var parsedPerson) || parsedPerson != customerPersonId
+            || !customer.TryGetProperty("tradeAccess", out var tradeAccess) || !TradeAccessValid(tradeAccess)
+            || !result.TryGetProperty("introducerHistory", out var introducerHistory)
+            || introducerHistory.ValueKind != JsonValueKind.Array || introducerHistory.GetArrayLength() > 200
+            || !result.TryGetProperty("tradeAccessHistory", out var history)
+            || history.ValueKind != JsonValueKind.Array || history.GetArrayLength() > 200)
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        return result;
+    }
+
+    public async Task<JsonElement> SetTradeAccess(Guid businessId, Guid customerPersonId, JsonElement command,
+        string requestId, string accessToken, Guid identitySession, CancellationToken cancellation)
+    {
+        if (client is null || serviceKey is null)
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        if (businessId == Guid.Empty || customerPersonId == Guid.Empty || accessToken.Length is < 1 or > 4096
+            || !Guid.TryParseExact(requestId, "D", out var parsedRequest) || parsedRequest == Guid.Empty
+            || command.ValueKind != JsonValueKind.Object)
+            throw new BusinessReadRejection(400, "INVALID_REQUEST");
+        var body = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            action = command.GetProperty("action").GetString(),
+            reasonCode = command.GetProperty("reasonCode").GetString(),
+            reasonText = command.GetProperty("reasonText").GetString(),
+            requestId = parsedRequest.ToString("D")
+        }, Json);
+        using var response = await SendBusinessPost(
+            $"/v1/businesses/{businessId:D}/customers/{customerPersonId:D}/trade-access",
+            body, accessToken, identitySession, cancellation);
+        var bytes = await ReadBounded(response, cancellation);
+        if (response.StatusCode != HttpStatusCode.OK) throw ReadFailure(response, bytes);
+        if (response.Content.Headers.ContentType?.MediaType != "application/json")
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        JsonElement result;
+        try { result = JsonDocument.Parse(bytes).RootElement.Clone(); }
+        catch (JsonException) { throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE"); }
+        if (!result.TryGetProperty("customer", out var customer)
+            || !customer.TryGetProperty("personId", out var personId) || personId.ValueKind != JsonValueKind.String
+            || !Guid.TryParseExact(personId.GetString(), "D", out var parsedPerson) || parsedPerson != customerPersonId
+            || !customer.TryGetProperty("tradeAccess", out var tradeAccess) || !TradeAccessValid(tradeAccess)
+            || !result.TryGetProperty("changed", out var changed)
+            || changed.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !result.TryGetProperty("replayed", out var replayed)
+            || replayed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw new BusinessReadRejection(503, "BUSINESS_UNAVAILABLE");
+        return result;
+    }
+
+    private static bool CustomersValid(JsonElement customers)
+    {
+        foreach (var customer in customers.EnumerateArray())
+        {
+            if (customer.ValueKind != JsonValueKind.Object
+                || !customer.TryGetProperty("personId", out var personId) || personId.ValueKind != JsonValueKind.String
+                || !Guid.TryParseExact(personId.GetString(), "D", out var parsed) || parsed == Guid.Empty
+                || !customer.TryGetProperty("relationshipStatus", out var status)
+                || status.GetString() is not ("PendingApproval" or "Active" or "Rejected" or "Suspended")
+                || !customer.TryGetProperty("tradeAccess", out var tradeAccess) || !TradeAccessValid(tradeAccess))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool TradeAccessValid(JsonElement tradeAccess)
+        => tradeAccess.ValueKind == JsonValueKind.Object
+            && tradeAccess.TryGetProperty("state", out var state)
+            && state.GetString() is "ACTIVE" or "SUSPENDED";
+
     private async Task<HttpResponseMessage> Send(string path, string accessToken, Guid identitySession,
         CancellationToken cancellation)
     {

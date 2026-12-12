@@ -54,6 +54,20 @@ public sealed class BrowserBusinessRead(BffRefresh core, BusinessReadHttp busine
         => Execute(context, (access, cancellation) =>
             business.ListIntroductions(businessId, access.AccessToken, access.SessionId, cancellation));
 
+    public Task ListCustomers(HttpContext context, Guid businessId)
+        => Execute(context, (access, cancellation) =>
+            business.ListCustomers(businessId, access.AccessToken, access.SessionId, cancellation));
+
+    public Task GetCustomer(HttpContext context, Guid businessId, Guid customerPersonId)
+        => Execute(context, (access, cancellation) =>
+            business.GetCustomer(businessId, customerPersonId, access.AccessToken, access.SessionId, cancellation));
+
+    public Task SetTradeAccess(HttpContext context, Guid businessId, Guid customerPersonId,
+        JsonElement command, string requestId)
+        => Execute(context, (access, cancellation) =>
+            business.SetTradeAccess(businessId, customerPersonId, command, requestId,
+                access.AccessToken, access.SessionId, cancellation));
+
     public Task GetMyCustomerRelationshipStatus(HttpContext context, Guid businessId)
         => Execute(context, (access, cancellation) =>
             business.GetMyCustomerRelationshipStatus(businessId, access.AccessToken, access.SessionId, cancellation));

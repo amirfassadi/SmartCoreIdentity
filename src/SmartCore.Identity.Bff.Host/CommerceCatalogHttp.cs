@@ -96,6 +96,28 @@ public sealed class CommerceCatalogHttp : IDisposable
         => Send(HttpMethod.Post, $"/v1/businesses/{businessId:D}/manual-rates/history",
             SerializeManualRateInput(input), null, accessToken, identitySession, cancellation);
 
+    public Task<CommerceCatalogResponse> CreatePurchaseDocument(Guid businessId, JsonElement input,
+        string idempotencyKey, string accessToken, Guid identitySession, CancellationToken cancellation)
+    {
+        var body = JsonNode.Parse(input.GetRawText())?.AsObject()
+            ?? throw new BusinessReadRejection(400, "INVALID_REQUEST");
+        body.Remove("businessId");
+        body["requestId"] = Guid.NewGuid().ToString("D");
+        return Send(HttpMethod.Post, $"/v1/businesses/{businessId:D}/purchase-documents",
+            JsonSerializer.SerializeToUtf8Bytes(body, Json), idempotencyKey,
+            accessToken, identitySession, cancellation);
+    }
+
+    public Task<CommerceCatalogResponse> ListPurchaseDocuments(Guid businessId, string accessToken,
+        Guid identitySession, CancellationToken cancellation)
+        => Send(HttpMethod.Get, $"/v1/businesses/{businessId:D}/purchase-documents",
+            Array.Empty<byte>(), null, accessToken, identitySession, cancellation);
+
+    public Task<CommerceCatalogResponse> ReadPurchaseDocument(Guid businessId, Guid documentId,
+        string accessToken, Guid identitySession, CancellationToken cancellation)
+        => Send(HttpMethod.Get, $"/v1/businesses/{businessId:D}/purchase-documents/{documentId:D}",
+            Array.Empty<byte>(), null, accessToken, identitySession, cancellation);
+
     private static byte[] SerializeManualRateInput(JsonElement input)
     {
         var body = JsonNode.Parse(input.GetRawText())?.AsObject()
@@ -111,6 +133,7 @@ public sealed class CommerceCatalogHttp : IDisposable
             throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
         var requiresIdempotency = path.EndsWith("/catalog-items", StringComparison.Ordinal)
             || path.EndsWith("/purchase-references", StringComparison.Ordinal)
+            || path.EndsWith("/purchase-documents", StringComparison.Ordinal)
             || path.EndsWith("/manual-rates/publish", StringComparison.Ordinal);
         if (accessToken.Length is < 1 or > 4096 || identitySession == Guid.Empty
             || requiresIdempotency && !System.Text.RegularExpressions.Regex.IsMatch(

@@ -592,32 +592,52 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
         ), "A denied approval request must not activate the introduced relationship."
         print("B1 customer-introductions target PASS: authorized pending details are readable without Growth; approval is unavailable and leaves the relationship pending.")
         return
-    self_approval_status, self_approval_result, _ = owner_two.request(
-        "/bff/business/customers/introducer-approval",
-        {"businessId": business_one, "customerPersonId": people["ownerTwo"]},
-    )
-    self_approval_error = "none"
-    if isinstance(self_approval_result, dict):
-        nested_error = self_approval_result.get("error")
-        self_approval_error = nested_error.get("code", "none") \
-            if isinstance(nested_error, dict) else self_approval_result.get("code", "none")
-    assert self_approval_status == 409 and self_approval_error == "RELATIONSHIP_NOT_APPROVABLE", (
-        "Self-approval rejection mismatch: "
-        f"HTTP {self_approval_status}, error={self_approval_error}, "
-        f"actorMatchesInvitee={owner_two_actor_matches_fixture}, "
-        f"inviterMatchesCustomer={inviter_matches_fixture}, "
-        f"inviteeAndInvitationMatch={invitee_matches_fixture}"
-    )
-    status, approval_result, _ = customer.request(
-        "/bff/business/customers/introducer-approval",
-        {"businessId": business_one, "customerPersonId": people["ownerTwo"]},
-    )
-    assert status == 200 and approval_result == {"status": "approved", "idempotent": False}
-    status, refreshed_introductions, _ = customer.request(introductions_path, introductions_body)
-    assert status == 200 and any(
-        item["personId"] == people["ownerTwo"] and item["relationshipStatus"] == "Active"
-        for item in refreshed_introductions["customers"]
-    )
+    approval_enabled = os.environ.get("SMARTCORE_GROWTH_REFERRAL_E2E") == "yes"
+    if not approval_enabled:
+        # Without durable Growth delivery the BFF keeps introducer approval off. Do not
+        # turn that 503 into a pass: assert the refusal and that the relationship stays
+        # PendingApproval, and say the 409 self-approval contract was not exercised.
+        disabled_status, disabled_result, _ = customer.request(
+            "/bff/business/customers/introducer-approval",
+            {"businessId": business_one, "customerPersonId": people["ownerTwo"]},
+        )
+        assert disabled_status == 503 and disabled_result.get("code") == "BFF_UNAVAILABLE", (
+            "Introducer approval must stay disabled without durable Growth delivery: "
+            f"HTTP {disabled_status}, body={disabled_result}"
+        )
+        status, still_pending, _ = customer.request(introductions_path, introductions_body)
+        assert status == 200 and any(
+            item["personId"] == people["ownerTwo"]
+            and item["relationshipStatus"] == "PendingApproval"
+            for item in still_pending["customers"]
+        ), "A disabled approval route must not activate the introduced relationship."
+        print("B1 introducer-approval: Growth is off, so approval is refused with 503 BFF_UNAVAILABLE and the relationship stays PendingApproval; the 409 self-approval contract was not exercised in this run.")
+    else:
+        self_approval_status, self_approval_result, _ = owner_two.request(
+            "/bff/business/customers/introducer-approval",
+            {"businessId": business_one, "customerPersonId": people["ownerTwo"]},
+        )
+        self_approval_error = "none"
+        if isinstance(self_approval_result, dict):
+            nested_error = self_approval_result.get("error")
+            self_approval_error = nested_error.get("code", "none")                 if isinstance(nested_error, dict) else self_approval_result.get("code", "none")
+        assert self_approval_status == 409 and self_approval_error == "RELATIONSHIP_NOT_APPROVABLE", (
+            "Self-approval rejection mismatch: "
+            f"HTTP {self_approval_status}, error={self_approval_error}, "
+            f"actorMatchesInvitee={owner_two_actor_matches_fixture}, "
+            f"inviterMatchesCustomer={inviter_matches_fixture}, "
+            f"inviteeAndInvitationMatch={invitee_matches_fixture}"
+        )
+        status, approval_result, _ = customer.request(
+            "/bff/business/customers/introducer-approval",
+            {"businessId": business_one, "customerPersonId": people["ownerTwo"]},
+        )
+        assert status == 200 and approval_result == {"status": "approved", "idempotent": False}
+        status, refreshed_introductions, _ = customer.request(introductions_path, introductions_body)
+        assert status == 200 and any(
+            item["personId"] == people["ownerTwo"] and item["relationshipStatus"] == "Active"
+            for item in refreshed_introductions["customers"]
+        )
 
     revoked_permission = {**invitation_permission, "enabled": False}
     assert owner_one.request(
@@ -971,6 +991,153 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
             item={**catalog_item, "actorPersonId": people["ownerTwo"]},
         )
         assert status == 400 and data == {"code": "VALIDATION_FAILED"}
+    # B04: customer administration and trade access through the BFF (this slice).
+    customers_list = "/bff/business/customers/list"
+    customers_detail = "/bff/business/customers/detail"
+    trade_access = "/bff/business/customers/trade-access"
+    status, listed, _ = owner_one.request(customers_list, {"businessId": business_one})
+    assert status == 200 and isinstance(listed.get("customers"), list), (
+        f"B04 customer list failed ({status}, {listed})."
+    )
+    assert people["customer"] in {item["personId"] for item in listed["customers"]}
+    assert all(item["tradeAccess"]["state"] in ("ACTIVE", "SUSPENDED") for item in listed["customers"])
+    status, detail, _ = owner_one.request(
+        customers_detail, {"businessId": business_one, "personId": people["customer"]},
+    )
+    assert status == 200 and detail["customer"]["personId"] == people["customer"], (
+        f"B04 detail failed ({status}, {detail})."
+    )
+    assert detail["customer"]["tradeAccess"]["state"] == "ACTIVE"
+    assert isinstance(detail["introducerHistory"], list) and isinstance(detail["tradeAccessHistory"], list)
+    suspend_body = {
+        "businessId": business_one, "personId": people["customer"], "action": "SUSPEND",
+        "reasonCode": "OWNER_DECISION", "reasonText": "TEST-ONLY trade access suspension",
+        "requestId": str(uuid.uuid4()),
+    }
+    status, suspended, _ = owner_one.request(trade_access, suspend_body)
+    assert status == 200 and suspended["changed"] is True and suspended["replayed"] is False, (
+        f"B04 suspension failed ({status}, {suspended})."
+    )
+    assert suspended["customer"]["tradeAccess"]["state"] == "SUSPENDED"
+    status, replay, _ = owner_one.request(trade_access, suspend_body)
+    assert status == 200 and replay["replayed"] is True and replay["changed"] is False, (
+        f"B04 replay failed ({status}, {replay})."
+    )
+    status, conflict, _ = owner_one.request(trade_access, {**suspend_body, "action": "RESUME"})
+    assert status == 409, f"B04 idempotency conflict returned {status} ({conflict})."
+    status, resumed, _ = owner_one.request(
+        trade_access, {**suspend_body, "action": "RESUME", "requestId": str(uuid.uuid4())},
+    )
+    assert status == 200 and resumed["customer"]["tradeAccess"]["state"] == "ACTIVE"
+    # Returning trade access must never approve a PendingApproval relationship.
+    for pending_action in ("SUSPEND", "RESUME"):
+        status, pending_mutation, _ = owner_one.request(trade_access, {
+            "businessId": business_one, "personId": people["ownerTwo"], "action": pending_action,
+            "reasonCode": "OWNER_DECISION", "reasonText": "TEST-ONLY pending access change",
+            "requestId": str(uuid.uuid4()),
+        })
+        assert status == 200, f"B04 {pending_action} on a pending customer failed ({status}, {pending_mutation})."
+    status, pending_detail, _ = owner_one.request(
+        customers_detail, {"businessId": business_one, "personId": people["ownerTwo"]},
+    )
+    assert status == 200 and pending_detail["customer"]["relationshipStatus"] == "PendingApproval", (
+        "Returning trade access must not bypass PendingApproval: "
+        f"{status} {pending_detail.get('customer', {}).get('relationshipStatus')}"
+    )
+    assert customer.request(customers_list, {"businessId": business_one})[0] == 403
+    assert owner_one.request(customers_list, {"businessId": business_two})[0] == 403, (
+        "B04 customer list crossed a Business boundary"
+    )
+    assert owner_one.request(customers_detail, {"businessId": business_two, "personId": people["customer"]})[0] == 403
+    status, invalid_action, _ = owner_one.request(trade_access, {**suspend_body, "action": "GRANT"})
+    assert status == 400 and invalid_action == {"code": "VALIDATION_FAILED"}
+    status, forged, _ = owner_one.request(trade_access, {**suspend_body, "actorPersonId": people["ownerTwo"]})
+    assert status == 400 and forged == {"code": "VALIDATION_FAILED"}
+    anonymous.csrf()
+    assert anonymous.request(customers_list, {"businessId": business_one})[0] == 401
+    status, csrf_rejected, _ = owner_one.request(
+        customers_list, {"businessId": business_one}, {"X-CSRF-Token": ""},
+    )
+    assert status == 403 and csrf_rejected == {"code": "CSRF_REJECTED"}
+    status, origin_rejected, _ = owner_one.request(
+        customers_list, {"businessId": business_one}, {"Origin": "https://foreign.invalid"},
+    )
+    assert status == 403 and origin_rejected == {"code": "ORIGIN_REJECTED"}
+    print("B04 CUSTOMER ADMIN PASS: list, detail, suspend/resume with replay and 409 conflict, PendingApproval cannot be bypassed by returning access, non-owner and cross-Business are refused, and session/CSRF/Origin/actor tampering are rejected.")
+
+    if inventory_e2e and os.environ.get("SMARTCORE_PURCHASE_DOCUMENT_E2E") == "yes":
+        # K03: OPENING and PURCHASE documents through the BFF on the canonical catalog.
+        document_code = "TEST-K03-ITEM"
+        owner_one.csrf()
+        status, created_item, _ = owner_one.request("/bff/business/catalog-items/create", {
+            "businessId": business_one,
+            "item": {
+                "itemType": "GOLD", "code": document_code, "unit": "g",
+                "quantityStep": "0.001", "karatLabel": "18", "finenessPerThousand": "750",
+            },
+        }, {"Idempotency-Key": str(uuid.uuid4())})
+        assert status in (200, 201), f"K03 catalog item setup failed ({status}, {created_item})."
+        purchase_document = {
+            "businessId": business_one,
+            "documentType": "OPENING",
+            "documentReference": "TEST-OPENING-0001",
+            "sourceOrigin": "TEST-ONLY local acceptance",
+            "purchaseDate": datetime.now(timezone.utc).date().isoformat(),
+            "itemCode": document_code,
+            "referenceType": None,
+            "referenceCode": None,
+            "quantity": "1.000",
+            "basis": {"type": "TOTAL_AMOUNT", "amount": "10000000"},
+            "currency": "TOMAN",
+            "owner": {"type": "BUSINESS", "id": business_one},
+        }
+        document_path = "/bff/business/purchase-documents/create"
+        document_key = str(uuid.uuid4())
+        owner_one.csrf()
+        status, opening, _ = owner_one.request(document_path, purchase_document, {"Idempotency-Key": document_key})
+        assert status == 201 and opening.get("replayed") is False, f"K03 OPENING create failed ({status}, {opening})."
+        document_id = opening["document"]["documentId"]
+        status, replay, _ = owner_one.request(document_path, purchase_document, {"Idempotency-Key": document_key})
+        assert status == 200 and replay.get("replayed") is True, f"K03 replay failed ({status}, {replay})."
+        status, conflict, _ = owner_one.request(
+            document_path,
+            {**purchase_document, "currency": "IRR", "basis": {"type": "TOTAL_AMOUNT", "amount": "9"}},
+            {"Idempotency-Key": document_key},
+        )
+        assert status == 409, f"K03 idempotency conflict returned {status} ({conflict})."
+        purchase = {
+            **purchase_document, "documentType": "PURCHASE", "documentReference": "TEST-PURCHASE-0001",
+            "currency": "IRR", "basis": {"type": "UNIT_PRICE", "amount": "7500000"}, "quantity": "2.500",
+        }
+        status, purchased, _ = owner_one.request(document_path, purchase, {"Idempotency-Key": str(uuid.uuid4())})
+        assert status == 201, f"K03 PURCHASE create failed ({status}, {purchased})."
+        status, documents, _ = owner_one.request(
+            "/bff/business/purchase-documents/list", {"businessId": business_one},
+        )
+        assert status == 200 and document_id in {item["documentId"] for item in documents["documents"]}, (
+            f"K03 list failed ({status}, {documents})."
+        )
+        status, read, _ = owner_one.request(
+            "/bff/business/purchase-documents/read", {"businessId": business_one, "documentId": document_id},
+        )
+        assert status == 200 and read["document"]["documentId"] == document_id
+        status, invalid_quantity, _ = owner_one.request(
+            document_path, {**purchase_document, "quantity": "abc"}, {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status == 400, f"K03 invalid quantity returned {status} ({invalid_quantity})."
+        assert owner_one.request(
+            document_path, {**purchase_document, "owner": {"type": "BUSINESS", "id": business_two}},
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )[0] == 400
+        owner_two.csrf()
+        assert owner_two.request("/bff/business/purchase-documents/list", {"businessId": business_one})[0] == 403, (
+            "K03 purchase document cost data leaked across a Business boundary"
+        )
+        assert customer.request(
+            "/bff/business/purchase-documents/read", {"businessId": business_one, "documentId": document_id},
+        )[0] == 403
+        print("K03 PURCHASE DOCUMENT PASS: OPENING and PURCHASE recorded on the canonical catalog, TOMAN and IRR bases accepted as integers, list and read return the stored document, replay and 409 conflict hold, invalid input is refused, and purchase cost stays owner-only.")
+
     self_service_lines = [
         line.removeprefix("P01_SELF_SERVICE_BUSINESSES ")
         for line in araz_browser.stdout.splitlines()

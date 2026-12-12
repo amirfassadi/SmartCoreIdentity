@@ -94,6 +94,66 @@ public sealed class BrowserCommerceCatalog(BffRefresh core, CommerceCatalogHttp 
             });
         });
 
+    public Task CreatePurchaseDocument(HttpContext context, Guid businessId, JsonElement input,
+        string idempotencyKey)
+        => Execute(context, async (access, cancellation) =>
+        {
+            var result = await commerce.CreatePurchaseDocument(businessId, input, idempotencyKey,
+                access.AccessToken, access.SessionId, cancellation);
+            return (result.StatusCode, (object)ProjectPurchaseDocumentBody(result.Body));
+        });
+
+    public Task ListPurchaseDocuments(HttpContext context, Guid businessId)
+        => Execute(context, async (access, cancellation) =>
+        {
+            var result = await commerce.ListPurchaseDocuments(businessId,
+                access.AccessToken, access.SessionId, cancellation);
+            return (result.StatusCode, (object)ProjectPurchaseDocumentBody(result.Body));
+        });
+
+    public Task ReadPurchaseDocument(HttpContext context, Guid businessId, Guid documentId)
+        => Execute(context, async (access, cancellation) =>
+        {
+            var result = await commerce.ReadPurchaseDocument(businessId, documentId,
+                access.AccessToken, access.SessionId, cancellation);
+            return (result.StatusCode, (object)ProjectPurchaseDocumentBody(result.Body));
+        });
+
+    private static JsonElement ProjectPurchaseDocumentBody(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+            throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+        if (body.TryGetProperty("document", out var document)) ValidatePurchaseDocument(document);
+        else if (body.TryGetProperty("documents", out var documents))
+        {
+            if (documents.ValueKind != JsonValueKind.Array || documents.GetArrayLength() > 100)
+                throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+            foreach (var item in documents.EnumerateArray()) ValidatePurchaseDocument(item);
+        }
+        else throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+        return body.Clone();
+    }
+
+    private static void ValidatePurchaseDocument(JsonElement document)
+    {
+        if (document.ValueKind != JsonValueKind.Object
+            || !document.TryGetProperty("documentId", out var documentId) || documentId.ValueKind != JsonValueKind.String
+            || !Guid.TryParseExact(documentId.GetString(), "D", out var parsedDocument) || parsedDocument == Guid.Empty
+            || !document.TryGetProperty("businessId", out var businessId) || businessId.ValueKind != JsonValueKind.String
+            || !Guid.TryParseExact(businessId.GetString(), "D", out var parsedBusiness) || parsedBusiness == Guid.Empty
+            || !document.TryGetProperty("documentReference", out var reference)
+            || reference.ValueKind != JsonValueKind.String
+            || !document.TryGetProperty("quantity", out var quantity) || quantity.ValueKind != JsonValueKind.Object
+            || !quantity.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String
+            || !document.TryGetProperty("totalAmountIrr", out var total) || total.ValueKind != JsonValueKind.String
+            || total.GetString() is not { Length: > 0 and <= 18 }
+            || !document.TryGetProperty("unitPriceNumeratorIrr", out var numerator)
+            || numerator.ValueKind != JsonValueKind.String
+            || !document.TryGetProperty("unitPriceDenominatorIrr", out var denominator)
+            || denominator.ValueKind != JsonValueKind.String)
+            throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+    }
+
     private async Task Execute(HttpContext context,
         Func<BffAccess, CancellationToken, Task<(int StatusCode, object Body)>> operation)
     {
