@@ -49,7 +49,7 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
             status,data=self.request('/bff/csrf');assert status==200;self.token=data['requestToken']
     def start(browser,contact,flow=None,password='private browser registration password'):
         field='mobile' if contact.startswith('+') else 'email'
-        body={'flowId':flow or secrets.token_urlsafe(32),field:contact,'password':password,'displayName':'B2 fixture'}
+        body={'flowId':flow or secrets.token_urlsafe(32),field:contact,'password':password,'displayName':'B2 fixture','username':'b2'+secrets.token_hex(8)}
         status,data=browser.request('/bff/register',body);assert status==202
         assert '__Host-smartcore-session' not in browser.cookies
         return body,data
@@ -72,7 +72,7 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
         browser=Browser();browser.csrf()
         field='mobile' if contact.startswith('+') else 'email'
         body={'flowId':secrets.token_urlsafe(32),field:contact,
-            'password':'private referral fallback registration password','displayName':'G10 fallback fixture'}
+            'password':'private referral fallback registration password','displayName':'G10 fallback fixture','username':'g10'+secrets.token_hex(8)}
         if token is not None:body['platformReferralToken']=token
         status,_=browser.request('/bff/register',body);assert status==202
         code=inbox(contact)
@@ -306,7 +306,7 @@ def registration_checks(root,tls,private,env,identity_env,dotnet,validate_respon
     assert browser.request('/bff/register/verify',proof)[1]['code']=='REGISTRATION_FLOW_EXPIRED'
     # Contact hour budget returns the real 3600-second retry; transport windows remain 60.
     for _ in range(3):start(peer,email)
-    limit={'flowId':secrets.token_urlsafe(32),'email':email,'password':body['password'],'displayName':'B2 fixture'}
+    limit={'flowId':secrets.token_urlsafe(32),'email':email,'password':body['password'],'displayName':'B2 fixture','username':'rate'+secrets.token_hex(8)}
     status,data=peer.request('/bff/register',limit);assert status==429 and data['retryAfterSeconds']==3600
     # Distinct setup code/candidate recovers a genuinely unfinished registration.
     setup_email=secrets.token_hex(12)+'@example.test';fixture(setup_email,'SeedPending')

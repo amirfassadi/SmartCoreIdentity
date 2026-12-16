@@ -43,7 +43,7 @@ def recovery_checks(root,tls,private,env,identity_env,dotnet,validate_response,c
         def csrf(self):status,data=self.request('/bff/csrf');assert status==200;self.token=data['requestToken']
     def seed(contact,password):
         browser=Browser();browser.csrf();flow=secrets.token_urlsafe(32)
-        assert browser.request('/bff/register',{'flowId':flow,'email':contact,'password':password,'displayName':'B3 fixture'})[0]==202
+        assert browser.request('/bff/register',{'flowId':flow,'email':contact,'password':password,'displayName':'B3 fixture','username':contact.split('@')[0]})[0]==202
         assert browser.request('/bff/register/verify',{'flowId':flow,'code':inbox(contact,True)})[1]['status']=='PendingCredential'
         fixture(contact,'Provision',True)
         assert browser.request('/bff/login',{'email':contact,'password':password})[0]==200;browser.csrf();return browser

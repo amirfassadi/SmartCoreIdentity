@@ -75,6 +75,7 @@ async function register(mobile, password, token, startedEvent) {
     flowId,
     mobile,
     password,
+    username: 'referral-' + mobile.slice(-9),
     displayName: 'Araz referral acceptance fixture',
     platformReferralToken: token,
   });
