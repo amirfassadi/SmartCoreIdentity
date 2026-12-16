@@ -136,7 +136,7 @@ export default function AccountShell() {
           </nav>
           <section hidden={accountView!=='overview'} className="overview-panel">
             <h3>{a('details')}</h3>
-            <dl className="account-details"><div><dt>{a('displayName')}</dt><dd>{person.displayName}</dd></div><div><dt>{a('contact')}</dt><dd dir="ltr">{person.email ?? person.mobile}</dd></div><div><dt>{a('recoveryStatus')}</dt><dd>{a(person.recoveryEnrollmentRequired ? 'recoveryMissing' : 'recoveryReady')}</dd></div></dl>
+            <dl className="account-details"><div><dt>{a('displayName')}</dt><dd>{person.displayName}</dd></div><div><dt>{a('username')}</dt><dd dir="ltr" data-testid="account-username">{person.username ?? '—'}</dd></div><div><dt>{a('contact')}</dt><dd dir="ltr">{person.email ?? person.mobile}</dd></div><div><dt>{a('recoveryStatus')}</dt><dd>{a(person.recoveryEnrollmentRequired ? 'recoveryMissing' : 'recoveryReady')}</dd></div></dl>
             {recoveryEnabled && person.recoveryEnrollmentRequired && <div className="recovery-reminder"><p>{a('recoveryPending')}</p><button type="button" className="text-button" onClick={()=>setAccountView('security')}>{a('setupRecovery')}</button></div>}
           </section>
           {recoveryEnabled && <div hidden={accountView!=='security'}><RecoveryPanel visible={accountView==='security'} onSessionLost={() => {clear(); setNotice(false); broadcast('session-lost');}} onEnrolled={() => void refresh(true)} onAccepted={() => {clear(); setRegister(false); setReset(false); setNotice(true); broadcast('session-lost');}} /></div>}

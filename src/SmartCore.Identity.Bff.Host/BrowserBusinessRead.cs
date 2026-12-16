@@ -128,7 +128,8 @@ public sealed class BrowserBusinessRead(BffRefresh core, BusinessReadHttp busine
             var status = failure.Status switch { 400 => 400, 403 => 403, 404 => 404, 409 => 409, _ => 503 };
             var code = status switch {
                 400 => failure.Code is "INVALID_INVITATION" ? "INVALID_INVITATION" : "INVALID_REQUEST",
-                403 => "BUSINESS_CREATION_NOT_ALLOWED",
+                403 => failure.Code is "BUSINESS_CREATION_NOT_ALLOWED" or "FORBIDDEN"
+                    ? failure.Code : "FORBIDDEN",
                 404 => "NOT_FOUND", 409 => failure.Code, _ => "BFF_UNAVAILABLE"
             };
             await BrowserGuard.Error(context, status, code);

@@ -119,22 +119,29 @@ public sealed class BrowserCommerceCatalog(BffRefresh core, CommerceCatalogHttp 
             return (result.StatusCode, (object)ProjectPurchaseDocumentBody(result.Body));
         });
 
-    private static JsonElement ProjectPurchaseDocumentBody(JsonElement body)
+    private static object ProjectPurchaseDocumentBody(JsonElement body)
     {
         if (body.ValueKind != JsonValueKind.Object)
             throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
-        if (body.TryGetProperty("document", out var document)) ValidatePurchaseDocument(document);
-        else if (body.TryGetProperty("documents", out var documents))
+        if (body.TryGetProperty("document", out var document))
+        {
+            var projected = ProjectPurchaseDocument(document);
+            if (!body.TryGetProperty("replayed", out var replayed))
+                return new { document = projected };
+            if (replayed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+            return new { document = projected, replayed = replayed.GetBoolean() };
+        }
+        if (body.TryGetProperty("documents", out var documents))
         {
             if (documents.ValueKind != JsonValueKind.Array || documents.GetArrayLength() > 100)
                 throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
-            foreach (var item in documents.EnumerateArray()) ValidatePurchaseDocument(item);
+            return new { documents = documents.EnumerateArray().Select(ProjectPurchaseDocument).ToArray() };
         }
-        else throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
-        return body.Clone();
+        throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
     }
 
-    private static void ValidatePurchaseDocument(JsonElement document)
+    private static Dictionary<string, JsonElement> ProjectPurchaseDocument(JsonElement document)
     {
         if (document.ValueKind != JsonValueKind.Object
             || !document.TryGetProperty("documentId", out var documentId) || documentId.ValueKind != JsonValueKind.String
@@ -145,13 +152,30 @@ public sealed class BrowserCommerceCatalog(BffRefresh core, CommerceCatalogHttp 
             || reference.ValueKind != JsonValueKind.String
             || !document.TryGetProperty("quantity", out var quantity) || quantity.ValueKind != JsonValueKind.Object
             || !quantity.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String
-            || !document.TryGetProperty("totalAmountIrr", out var total) || total.ValueKind != JsonValueKind.String
+            || !document.TryGetProperty("cost", out var cost) || cost.ValueKind != JsonValueKind.Object
+            || !cost.TryGetProperty("totalAmountIrr", out var total) || total.ValueKind != JsonValueKind.String
             || total.GetString() is not { Length: > 0 and <= 18 }
-            || !document.TryGetProperty("unitPriceNumeratorIrr", out var numerator)
+            || !cost.TryGetProperty("unitPrice", out var unitPrice) || unitPrice.ValueKind != JsonValueKind.Object
+            || !unitPrice.TryGetProperty("numeratorIrr", out var numerator)
             || numerator.ValueKind != JsonValueKind.String
-            || !document.TryGetProperty("unitPriceDenominatorIrr", out var denominator)
+            || !unitPrice.TryGetProperty("denominatorIrr", out var denominator)
             || denominator.ValueKind != JsonValueKind.String)
             throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+
+        var projection = new Dictionary<string, JsonElement>
+        {
+            ["totalAmountIrr"] = total.Clone(),
+            ["unitPriceNumeratorIrr"] = numerator.Clone(),
+            ["unitPriceDenominatorIrr"] = denominator.Clone(),
+        };
+        foreach (var field in new[] { "documentId", "businessId", "documentType", "documentReference",
+                     "purchaseDate", "item", "reference", "quantity", "createdAt", "sourceOrigin",
+                     "owner", "purityPpm", "karatLabel", "costDisclosure" })
+        {
+            if (document.TryGetProperty(field, out var fieldValue))
+                projection.Add(field, fieldValue.Clone());
+        }
+        return projection;
     }
 
     private async Task Execute(HttpContext context,

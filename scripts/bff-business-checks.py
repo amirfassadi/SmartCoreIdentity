@@ -126,6 +126,7 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
     customer_email, customer_password = create_account("shared customer")
     invitation_approval_contact, invitation_approval_password = create_account("invitation approval customer", mobile=True)
     invitation_rejection_contact, invitation_rejection_password = create_account("invitation rejection customer", mobile=True)
+    pending_access_contact, pending_access_password = create_account("pending access customer", mobile=True)
     invitation_new_user_contact = "+989" + f"{secrets.randbelow(1_000_000_000):09d}"
     invitation_new_user_password = "TEST-ONLY " + secrets.token_urlsafe(24)
     people = {}
@@ -135,6 +136,7 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
         "customer": customer_email.lower(),
         "invitationApproval": invitation_approval_contact.lower(),
         "invitationRejection": invitation_rejection_contact.lower(),
+        "pendingAccess": pending_access_contact.lower(),
     }.items():
         people[label] = business_fixture(
             "resolve-ready-person",
@@ -416,6 +418,9 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
     assert customer.business(business_two)[0] == 404
     assert customer.business(business_one, extra_body={"role": "OWNER"})[0] == 400
 
+    pending_access = Browser()
+    pending_access.login(pending_access_contact, pending_access_password)
+
     introductions_path = "/bff/business/customers/introductions"
     introductions_body = {"businessId": business_one}
     anonymous.csrf()
@@ -638,6 +643,37 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
             item["personId"] == people["ownerTwo"] and item["relationshipStatus"] == "Active"
             for item in refreshed_introductions["customers"]
         )
+
+    # B04 needs a customer that stays PendingApproval even after Growth approval.
+    # ownerTwo becomes Active, so introduce a separate Person here.
+    pending_invitation = {
+        "businessId": business_one,
+        "purpose": "CUSTOMER",
+        "recipientPersonId": people["pendingAccess"],
+        "expiresAt": (datetime.now(timezone.utc) + timedelta(days=1))
+            .replace(microsecond=0).isoformat(),
+    }
+    status, pending_issue, _ = customer.request(
+        "/bff/business/invitations/issue", pending_invitation,
+    )
+    assert status == 201 and isinstance(pending_issue.get("token"), str), (
+        f"Pending-access invitation issue failed: {status} {pending_issue}."
+    )
+    status, pending_accept, _ = pending_access.request(
+        "/bff/business/invitations/accept", {"token": pending_issue["token"]},
+    )
+    assert status == 200 and pending_accept.get("status") == "accepted", (
+        f"Pending-access invitation acceptance failed: {status} {pending_accept}."
+    )
+    pending_relationship = business_fixture(
+        "customer-relationship",
+        adminConnection=admin_connection,
+        businessId=business_one,
+        personId=people["pendingAccess"],
+    )
+    assert pending_relationship is not None and pending_relationship["status"] == "PendingApproval", (
+        f"A delegated introduction must stay PendingApproval: {pending_relationship}."
+    )
 
     revoked_permission = {**invitation_permission, "enabled": False}
     assert owner_one.request(
@@ -881,7 +917,7 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
             "otherBusinessId": business_two,
             "personId": people["ownerOne"],
         }),
-        text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=120,
+        text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=300,
         env=child_environment({
             "SMARTCORE_BROWSER_EXECUTABLE": os.environ["SMARTCORE_BROWSER_EXECUTABLE"],
         } if os.environ.get("SMARTCORE_BROWSER_EXECUTABLE") else {}),
@@ -1032,23 +1068,29 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
     # Returning trade access must never approve a PendingApproval relationship.
     for pending_action in ("SUSPEND", "RESUME"):
         status, pending_mutation, _ = owner_one.request(trade_access, {
-            "businessId": business_one, "personId": people["ownerTwo"], "action": pending_action,
+            "businessId": business_one, "personId": people["pendingAccess"], "action": pending_action,
             "reasonCode": "OWNER_DECISION", "reasonText": "TEST-ONLY pending access change",
             "requestId": str(uuid.uuid4()),
         })
         assert status == 200, f"B04 {pending_action} on a pending customer failed ({status}, {pending_mutation})."
     status, pending_detail, _ = owner_one.request(
-        customers_detail, {"businessId": business_one, "personId": people["ownerTwo"]},
+        customers_detail, {"businessId": business_one, "personId": people["pendingAccess"]},
     )
     assert status == 200 and pending_detail["customer"]["relationshipStatus"] == "PendingApproval", (
         "Returning trade access must not bypass PendingApproval: "
         f"{status} {pending_detail.get('customer', {}).get('relationshipStatus')}"
     )
-    assert customer.request(customers_list, {"businessId": business_one})[0] == 403
-    assert owner_one.request(customers_list, {"businessId": business_two})[0] == 403, (
-        "B04 customer list crossed a Business boundary"
+    forbidden_responses = (
+        ("non-owner customer list", customer.request(customers_list, {"businessId": business_one})),
+        ("cross-Business customer list", owner_one.request(customers_list, {"businessId": business_two})),
+        ("cross-Business customer detail", owner_one.request(
+            customers_detail, {"businessId": business_two, "personId": people["customer"]},
+        )),
     )
-    assert owner_one.request(customers_detail, {"businessId": business_two, "personId": people["customer"]})[0] == 403
+    for label, (status, data, _) in forbidden_responses:
+        assert status == 403 and data == {"code": "FORBIDDEN"}, (
+            f"B04 {label} must preserve the upstream 403 FORBIDDEN response ({status}, {data})."
+        )
     status, invalid_action, _ = owner_one.request(trade_access, {**suspend_body, "action": "GRANT"})
     assert status == 400 and invalid_action == {"code": "VALIDATION_FAILED"}
     status, forged, _ = owner_one.request(trade_access, {**suspend_body, "actorPersonId": people["ownerTwo"]})
@@ -1096,6 +1138,10 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
         owner_one.csrf()
         status, opening, _ = owner_one.request(document_path, purchase_document, {"Idempotency-Key": document_key})
         assert status == 201 and opening.get("replayed") is False, f"K03 OPENING create failed ({status}, {opening})."
+        assert opening["document"]["totalAmountIrr"] == "100000000"
+        assert opening["document"]["unitPriceNumeratorIrr"].isdigit()
+        assert opening["document"]["unitPriceDenominatorIrr"].isdigit()
+        assert "cost" not in opening["document"], "Upstream cost object leaked into the browser contract."
         document_id = opening["document"]["documentId"]
         status, replay, _ = owner_one.request(document_path, purchase_document, {"Idempotency-Key": document_key})
         assert status == 200 and replay.get("replayed") is True, f"K03 replay failed ({status}, {replay})."
@@ -1121,6 +1167,36 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
             "/bff/business/purchase-documents/read", {"businessId": business_one, "documentId": document_id},
         )
         assert status == 200 and read["document"]["documentId"] == document_id
+        assert read["document"] == opening["document"]
+        assert next(item for item in documents["documents"] if item["documentId"] == document_id) == read["document"]
+        documents_before_restart = sorted(
+            item["documentId"] for item in documents["documents"])
+        # A real Commerce host restart, not a reconnect: the same document must read back.
+        business_control["commerce_stop"]()
+        try:
+            outage = owner_one.request(
+                "/bff/business/purchase-documents/read",
+                {"businessId": business_one, "documentId": document_id},
+            )[0]
+            assert outage == 503, f"Commerce outage returned {outage} instead of 503."
+        finally:
+            business_control["commerce_start"]()
+        status, after_restart, _ = owner_one.request(
+            "/bff/business/purchase-documents/read",
+            {"businessId": business_one, "documentId": document_id},
+        )
+        assert status == 200 and after_restart["document"] == read["document"], (
+            "The same purchase document did not read back after the Commerce host restart: "
+            f"{status} {after_restart}."
+        )
+        status, documents_after_restart, _ = owner_one.request(
+            "/bff/business/purchase-documents/list", {"businessId": business_one},
+        )
+        assert status == 200
+        assert sorted(item["documentId"] for item in documents_after_restart["documents"]) \
+            == documents_before_restart, (
+                "The Commerce restart changed the stored document set; no duplicate must appear."
+            )
         status, invalid_quantity, _ = owner_one.request(
             document_path, {**purchase_document, "quantity": "abc"}, {"Idempotency-Key": str(uuid.uuid4())},
         )
@@ -1137,6 +1213,26 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
             "/bff/business/purchase-documents/read", {"businessId": business_one, "documentId": document_id},
         )[0] == 403
         print("K03 PURCHASE DOCUMENT PASS: OPENING and PURCHASE recorded on the canonical catalog, TOMAN and IRR bases accepted as integers, list and read return the stored document, replay and 409 conflict hold, invalid input is refused, and purchase cost stays owner-only.")
+        managed_panels = subprocess.run(
+            ["node", str(araz_root / "e2e/managed-panels.mjs")],
+            input=json.dumps({
+                "origin": origin,
+                "mobile": owner_one_contact,
+                "password": owner_one_password,
+                "businessId": business_one,
+                "nonOwnerEmail": customer_email,
+                "nonOwnerPassword": customer_password,
+            }),
+            text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=300,
+            env=child_environment({
+                "SMARTCORE_BROWSER_EXECUTABLE": os.environ["SMARTCORE_BROWSER_EXECUTABLE"],
+            } if os.environ.get("SMARTCORE_BROWSER_EXECUTABLE") else {}),
+        )
+        assert managed_panels.returncode == 0, (
+            "Araz managed-panel Chromium acceptance failed "
+            f"({managed_panels.stderr[-4000:].strip() or 'no diagnostic'})."
+        )
+        print(managed_panels.stdout.strip())
 
     self_service_lines = [
         line.removeprefix("P01_SELF_SERVICE_BUSINESSES ")

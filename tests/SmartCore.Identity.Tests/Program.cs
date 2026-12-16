@@ -181,7 +181,7 @@ await worker.Tick();
 // Pending-registration setup uses a fresh verified conflict, distinct purpose-bound code,
 // and a durable candidate. None of these paths resets a Ready password.
 await db.Migrate();
-Check((await sql.Rows("SELECT version FROM schema_versions ORDER BY version")).Select(x=>x.Get<int>("version")).SequenceEqual(new[]{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16}),"forward migrations apply once and replay safely");
+Check((await sql.Rows("SELECT version FROM schema_versions ORDER BY version")).Select(x=>x.Get<int>("version")).SequenceEqual(new[]{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18}),"forward migrations apply once and replay safely");
 async Task<(RegistrationResult Original, VerifyRegistration Proof, SetupPending Challenge)> PendingSetup()
 {
     var originalRequest=Request();
@@ -294,6 +294,10 @@ testPhase="PasswordResetChecks";
 passed+=await PasswordResetChecks.Run(db,secrets,clock,clock.Advance);
 testPhase="BffRefreshChecks";
 passed+=await BffRefreshChecks.Run(db,secrets,clock,clock.Advance,connection).WaitAsync(TimeSpan.FromMinutes(2));
+testPhase="EmailDeliveryChecks";
+passed+=await EmailDeliveryChecks.Run(db,secrets,clock,clock.Advance);
+testPhase="UsernameChecks";
+passed+=await UsernameChecks.Run(db,secrets,clock);
 
 testPhase="GrowthPlatformReferralChecks";
 var referralToken=Secrets.Token();

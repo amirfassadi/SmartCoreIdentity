@@ -627,7 +627,8 @@ public sealed class BusinessReadHttp : IDisposable
             return new BusinessReadRejection(400, "INVALID_INVITATION");
         if (response.StatusCode == HttpStatusCode.BadRequest && code is "INVALID_REQUEST" or "INVALID_INVITATION")
             return new BusinessReadRejection(400, code);
-        if (response.StatusCode == HttpStatusCode.Forbidden && code == "BUSINESS_CREATION_NOT_ALLOWED")
+        if (response.StatusCode == HttpStatusCode.Forbidden
+            && code is "BUSINESS_CREATION_NOT_ALLOWED" or "FORBIDDEN")
             return new BusinessReadRejection(403, code);
         if (response.StatusCode == HttpStatusCode.Conflict
             && code is "RELATIONSHIP_NOT_APPROVABLE" or "RELATIONSHIP_NOT_REJECTABLE" or "IDEMPOTENCY_CONFLICT")

@@ -21,11 +21,15 @@ public sealed class BrowserRegistration(HostConfiguration configuration, IDataPr
                 // Stable across an explicit retry of a lost start response. Never retain password.
                 var binding = Encode(configuration.SessionSecrets.Mac("browser-register-binding-v1", id));
                 var key = Encode(configuration.SessionSecrets.Mac("browser-register-start-v1", id));
+                var requestedUsername = body.TryGetProperty("username", out var u) ? u.GetString() : null;
+                var displayName = body.TryGetProperty("displayName", out var dn) && !string.IsNullOrWhiteSpace(dn.GetString())
+                    ? dn.GetString()! : (requestedUsername ?? "");
                 var pending = await identity.Start(new(
                     body.TryGetProperty("email", out var e) ? e.GetString()!.ToLowerInvariant() : null,
                     body.TryGetProperty("mobile", out var m) ? BrowserGuard.NormalizeMobile(m.GetString()!) : null,
-                    body.GetProperty("password").GetString()!, body.GetProperty("displayName").GetString()!, binding,
-                    body.TryGetProperty("platformReferralToken", out var referral) ? referral.GetString() : null),
+                    body.GetProperty("password").GetString()!, displayName, binding,
+                    body.TryGetProperty("platformReferralToken", out var referral) ? referral.GetString() : null,
+                    requestedUsername),
                     key, context.RequestAborted);
                 CheckExpiry(pending.ExpiresAt);
                 Store(context, new(id, pending.VerificationSessionId, binding, pending.ExpiresAt));

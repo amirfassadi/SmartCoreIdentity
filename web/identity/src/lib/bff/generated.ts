@@ -1,9 +1,9 @@
 // Generated from composed B1/B2/B3 browser OpenAPI; do not edit.
-// SHA256 a83410fba8abafd05c5c9c447da8862440ea963a04b1f87c02e22836ac4f472c
+// SHA256 4aa01555efd9beba20e29a98de71fb6cfd3af6da9ce07c093053fd23a5a529f9
 export type EmptyRequest = { };
 export type LoginRequest = ({ email: string; mobile?: never; password: string; } | { email?: never; mobile: string; password: string; });
 export type CsrfResponse = { requestToken: string; };
-export type Person = ({ displayName: string; email: string; mobile: null; status: "Active"; recoveryEnrollmentRequired: boolean; } | { displayName: string; email: null; mobile: string; status: "Active"; recoveryEnrollmentRequired: boolean; });
+export type Person = ({ displayName: string; username?: string | null; email: string; mobile: null; status: "Active"; recoveryEnrollmentRequired: boolean; } | { displayName: string; username?: string | null; email: null; mobile: string; status: "Active"; recoveryEnrollmentRequired: boolean; });
 export type SessionResponse = { person: Person; };
 export type ValidationError = { code: "VALIDATION_FAILED"; };
 export type SessionError = { code: "REAUTHENTICATION_REQUIRED"; };
@@ -18,7 +18,7 @@ export type CsrfUnavailable503Error = { code: "BFF_UNAVAILABLE"; retryAfterSecon
 export type LoginBusy503Error = { code: "BFF_UNAVAILABLE" | "AUTHENTICATION_BUSY"; retryAfterSeconds: number; };
 export type Busy503Error = { code: "BFF_BUSY" | "BFF_UNAVAILABLE"; retryAfterSeconds: number; };
 export type RouterError = { code: "NOT_FOUND" | "METHOD_NOT_ALLOWED"; };
-export type RegistrationStartRequest = ({ email: string; mobile?: never; password: string; flowId: string; displayName: string; } | { email?: never; mobile: string; password: string; flowId: string; displayName: string; });
+export type RegistrationStartRequest = ({ username: string; email: string; mobile?: never; password: string; flowId: string; displayName: string; } | { username: string; email?: never; mobile: string; password: string; flowId: string; displayName: string; });
 export type RegistrationFlowRequest = { flowId: string; };
 export type RegistrationProofRequest = { flowId: string; code: string; };
 export type RegistrationCompleteRequest = { flowId: string; code: string; newPassword: string; };
@@ -28,7 +28,7 @@ export type RegistrationSetupPending = { status: "AwaitingSetup"; expiresAt: str
 export type RegistrationVerified = { status: "PendingCredential" | "Ready" | "SetupRequired" | "SignInRequired"; };
 export type RegistrationCompleted = { status: "PendingCredential" | "Ready"; credentialOutcome: "CandidateSelected" | "ExistingWinner" | "Undetermined"; };
 export type RegistrationValidationError = { code: "VALIDATION_FAILED" | "VERIFICATION_FAILED" | "REGISTRATION_FLOW_EXPIRED"; };
-export type RegistrationConflictError = { code: "IDEMPOTENCY_CONFLICT" | "SESSION_ALREADY_ACTIVE"; };
+export type RegistrationConflictError = { code: "IDEMPOTENCY_CONFLICT" | "SESSION_ALREADY_ACTIVE" | "USERNAME_UNAVAILABLE"; };
 export type RegistrationRateError = { code: "RATE_LIMITED"; retryAfterSeconds: number; };
 export type RecoveryEnrollRequest = { flowId: string; currentPassword: string; acceptLossRisk: true; };
 export type PasswordChangeRequest = { flowId: string; currentPassword: string; newPassword: string; };

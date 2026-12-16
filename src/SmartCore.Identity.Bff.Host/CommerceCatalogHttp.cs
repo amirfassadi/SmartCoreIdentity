@@ -131,10 +131,11 @@ public sealed class CommerceCatalogHttp : IDisposable
     {
         if (client is null || serviceKey is null)
             throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
-        var requiresIdempotency = path.EndsWith("/catalog-items", StringComparison.Ordinal)
+        var requiresIdempotency = method == HttpMethod.Post && (
+            path.EndsWith("/catalog-items", StringComparison.Ordinal)
             || path.EndsWith("/purchase-references", StringComparison.Ordinal)
             || path.EndsWith("/purchase-documents", StringComparison.Ordinal)
-            || path.EndsWith("/manual-rates/publish", StringComparison.Ordinal);
+            || path.EndsWith("/manual-rates/publish", StringComparison.Ordinal));
         if (accessToken.Length is < 1 or > 4096 || identitySession == Guid.Empty
             || requiresIdempotency && !System.Text.RegularExpressions.Regex.IsMatch(
                 idempotencyKey ?? "", @"\A[A-Za-z0-9._~-]{16,128}\z")

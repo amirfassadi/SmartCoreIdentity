@@ -163,6 +163,10 @@ if(authenticationEnabled)
     }
 }
 if(builder.Configuration.GetValue("Identity:WorkerEnabled",true)) builder.Services.AddHostedService<ProvisioningWorker>();
+var emailProvider=builder.Configuration["Email:Provider"] ?? "console";
+if(string.Equals(emailProvider,"smtp",StringComparison.OrdinalIgnoreCase)) builder.Services.AddSingleton<IEmailSender,SmtpEmailSender>();
+else builder.Services.AddSingleton<IEmailSender,ConsoleEmailSender>();
+if(builder.Configuration.GetValue("Identity:EmailDispatcherEnabled",true)) builder.Services.AddHostedService<EmailDispatcher>();
 builder.Services.ConfigureHttpJsonOptions(o=>o.SerializerOptions.DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingNull);
 builder.Services.AddRateLimiter(options=>
 {
@@ -225,7 +229,8 @@ app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));
 app.MapGet("/health/ready",async(Database db)=>
 {
     await using var c=await db.Source.OpenConnectionAsync();
-    var requiredVersion=growthDeliveryEnabled||authenticationEnabled?14:2;
+    // Registration itself now needs 17/18 (username, delivery attempts), so every enabled mode requires 18.
+    var requiredVersion=18;
     var row=await c.One("SELECT version FROM schema_versions WHERE version=@version",("version",requiredVersion));
     return row is null ? Results.StatusCode(503) : Results.Ok(new {status="ready",scope=authenticationEnabled?"internal-authentication":"internal-registration"});
 });

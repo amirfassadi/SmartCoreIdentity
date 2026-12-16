@@ -100,6 +100,7 @@ public sealed class IdentityRegistrationHttp(HostConfiguration configuration) : 
             throw new RegistrationNextAction(failure.Error.NextAction);
         if (status == 400 && code is "VALIDATION_FAILED" or "VERIFICATION_FAILED") throw new AccountRejection(status,code);
         if (status == 409 && code == "IDEMPOTENCY_CONFLICT") throw new AccountRejection(status,code);
+        if (status == 409 && code == "USERNAME_UNAVAILABLE") throw new AccountRejection(status,code);
         if (status == 429 && code == "RATE_LIMITED") {
             var seconds = response.Headers.RetryAfter?.Delta?.TotalSeconds;
             if (seconds is null || seconds < 1 || seconds > 3600 || seconds != Math.Floor(seconds.Value)) throw new InvalidOperationException();

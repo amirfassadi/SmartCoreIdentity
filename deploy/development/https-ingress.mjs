@@ -11,6 +11,7 @@ const idempotentBffWrites = new Set([
   '/bff/business/capabilities',
   '/bff/business/catalog-items/create',
   '/bff/business/purchase-references/create',
+  '/bff/business/purchase-documents/create',
   '/bff/business/manual-rates/publish',
   '/bff/inventory/items/register',
   '/bff/inventory/events/record',
