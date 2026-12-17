@@ -14,6 +14,41 @@ public sealed class BrowserCommerceCatalog(BffRefresh core, CommerceCatalogHttp 
             return (result.StatusCode, ProjectCreate(result.Body));
         });
 
+
+
+    public Task ReadCustomerPiece(HttpContext context, Guid businessId, string code)
+        => Execute(context, async (access, cancellation) =>
+        {
+            var result = await commerce.ReadCustomerPiece(businessId, code,
+                access.AccessToken, access.SessionId, cancellation);
+            var body = result.Body;
+            if (body.ValueKind != JsonValueKind.Object
+                || !body.TryGetProperty("piece", out var piece) || piece.ValueKind != JsonValueKind.Object
+                || !piece.TryGetProperty("code", out var pieceCode) || pieceCode.ValueKind != JsonValueKind.String
+                || !piece.TryGetProperty("weightGrams", out var weight) || weight.ValueKind != JsonValueKind.String
+                || !piece.TryGetProperty("karatLabel", out var karat) || karat.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)
+                || !piece.TryGetProperty("purityPpm", out var purity) || purity.ValueKind != JsonValueKind.Number
+                || !body.TryGetProperty("price", out var price) || price.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
+                throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+            object? projectedPrice = null;
+            if (price.ValueKind == JsonValueKind.Object)
+            {
+                if (!price.TryGetProperty("amountIrr", out var amount) || amount.ValueKind != JsonValueKind.String
+                    || !price.TryGetProperty("currency", out var currency) || currency.GetString() != "IRR"
+                    || !price.TryGetProperty("amountToman", out var toman) || toman.ValueKind != JsonValueKind.String
+                    || !price.TryGetProperty("validUntil", out var validUntil) || validUntil.ValueKind != JsonValueKind.String)
+                    throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+                projectedPrice = new { amountIrr = amount.GetString(), amountToman = toman.GetString(), currency = "IRR", validUntil = validUntil.GetString() };
+            }
+            return (result.StatusCode, (object)new
+            {
+                piece = new { code = pieceCode.GetString(), weightGrams = weight.GetString(),
+                    karatLabel = karat.ValueKind == JsonValueKind.String ? karat.GetString() : null,
+                    purityPpm = purity.GetInt32() },
+                price = projectedPrice
+            });
+        });
+
     public Task Read(HttpContext context, Guid businessId, Guid itemId)
         => Execute(context, async (access, cancellation) =>
         {

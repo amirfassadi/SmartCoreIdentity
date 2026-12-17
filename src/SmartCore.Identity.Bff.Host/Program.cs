@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.HttpOverrides;
 using System.Net;
+using System.Text.Json;
 using SmartCore.Identity;
 using SmartCore.Identity.Bff;
 using SmartCore.Identity.Bff.Host;
@@ -119,6 +120,27 @@ app.MapGet("/bff/preview-capabilities", () => Results.Ok(new
     businessCustomerAdminEnabled = configuration.BusinessReadEnabled,
     purchaseDocumentsEnabled = configuration.CommerceCatalogEnabled
 }));
+app.MapGet("/bff/public/pieces/{businessId}/{code}", async (
+    HttpContext context,
+    string businessId,
+    string code,
+    CommerceCatalogHttp commerce,
+    CancellationToken cancellation) =>
+{
+    if (!Guid.TryParse(businessId, out var parsedBusinessId)
+        || code.Length is < 1 or > 64
+        || !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z"))
+        return Results.Json(new { error = new { code = "NOT_FOUND" } }, statusCode: 404);
+    var result = await commerce.ReadPublicPiece(parsedBusinessId, code, cancellation);
+    if (result.StatusCode != 200)
+        return Results.Json(new { error = new { code = result.StatusCode == 404 ? "NOT_FOUND" : "COMMERCE_UNAVAILABLE" } },
+            statusCode: result.StatusCode == 404 ? 404 : 503);
+    var body = result.Body;
+    if (!body.TryGetProperty("piece", out var piece) || piece.ValueKind != JsonValueKind.Object
+        || !body.TryGetProperty("price", out var price))
+        return Results.Json(new { error = new { code = "COMMERCE_UNAVAILABLE" } }, statusCode: 503);
+    return Results.Json(new { piece, price }, statusCode: 200);
+});
 if (configuration.ArazWebRoot is { } arazWebRoot)
 {
     // Araz is served only from an explicitly configured local web root in Development or Testing.

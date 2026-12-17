@@ -15,6 +15,7 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
     BrowserRegistration registration, BrowserRecovery recovery,
     BrowserPlatformReferrals platformReferrals, IConfiguration settings)
 {
+
     private static readonly Dictionary<string, string> Routes = new(StringComparer.Ordinal) {
         ["/bff/csrf"] = "GET", ["/bff/login"] = "POST", ["/bff/me"] = "POST",
         ["/bff/me/action"] = "POST", ["/bff/logout"] = "POST",
@@ -37,6 +38,8 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         ["/bff/business/purchase-documents/read"] = "POST",
         ["/bff/business/catalog-items/create"] = "POST",
         ["/bff/business/catalog-items/read"] = "POST",
+
+
         ["/bff/business/purchase-references/create"] = "POST",
         ["/bff/business/purchase-references/read"] = "POST",
         ["/bff/business/purchase-references/history"] = "POST",
@@ -44,6 +47,7 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         ["/bff/business/manual-rates/publish"] = "POST",
         ["/bff/business/manual-rates/current"] = "POST",
         ["/bff/business/manual-rates/history"] = "POST",
+        ["/bff/customer/pieces/read"] = "POST",
         ["/bff/inventory/items/register"] = "POST",
         ["/bff/inventory/events/record"] = "POST",
         ["/bff/platform-referrals/resolve"] = "POST",
@@ -132,6 +136,8 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                         ? ValidCommerceCatalogCreateBody(json.RootElement)
                     : path == "/bff/business/catalog-items/read"
                         ? ValidCommerceCatalogReadBody(json.RootElement)
+                    : path == "/bff/customer/pieces/read"
+                        ? ValidCustomerPieceReadBody(json.RootElement)
                     : path == "/bff/business/purchase-references/create"
                         ? ValidPurchaseReferenceCreateBody(json.RootElement)
                     : path == "/bff/business/purchase-references/read"
@@ -222,6 +228,12 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                     context.Items["catalog-business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
                     context.Items["catalog-item-id"] = Guid.Parse(json.RootElement.GetProperty("itemId").GetString()!);
                 }
+
+
+                if (path == "/bff/customer/pieces/read") {
+                    context.Items["customer-piece-business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                    context.Items["customer-piece-code"] = json.RootElement.GetProperty("code").GetString()!;
+                }
                 if (path == "/bff/business/purchase-references/create") {
                     context.Items["catalog-business-id"] =
                         Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
@@ -305,6 +317,15 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                 or "/bff/business/manual-rates/preview" or "/bff/business/manual-rates/publish"
                 or "/bff/business/manual-rates/current" or "/bff/business/manual-rates/history") {
                 if (!configuration.BusinessReadEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
+
+
+                if (path == "/bff/customer/pieces/read") {
+                    if (!configuration.CommerceCatalogEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
+                    await commerceCatalog.ReadCustomerPiece(context,
+                        (Guid)context.Items["customer-piece-business-id"]!,
+                        (string)context.Items["customer-piece-code"]!);
+                    return;
+                }
                 if (path is "/bff/business/catalog-items/create" or "/bff/business/catalog-items/read"
                     or "/bff/business/purchase-references/create" or "/bff/business/purchase-references/read"
                     or "/bff/business/purchase-references/history") {
@@ -326,6 +347,13 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                     else
                         await commerceCatalog.ReadPurchaseReferenceHistory(context, businessId,
                             (string)context.Items["purchase-reference-history-item-code"]!);
+                    return;
+                }
+                if (path == "/bff/customer/pieces/read") {
+                    if (!configuration.CommerceCatalogEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
+                    await commerceCatalog.ReadCustomerPiece(context,
+                        (Guid)context.Items["customer-piece-business-id"]!,
+                        (string)context.Items["customer-piece-code"]!);
                     return;
                 }
                 if (path.StartsWith("/bff/business/manual-rates/", StringComparison.Ordinal)) {
@@ -760,14 +788,27 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         => ExactProperties(body, "businessId", "itemId")
             && ValidUuid(body.GetProperty("businessId"))
             && ValidUuid(body.GetProperty("itemId"));
+
+
+    private static bool ValidCustomerPieceReadBody(JsonElement body)
+        => ExactProperties(body, "businessId", "code")
+            && ValidUuid(body.GetProperty("businessId"))
+            && body.GetProperty("code").ValueKind == JsonValueKind.String
+            && Regex.IsMatch(body.GetProperty("code").GetString() ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z");
     private static bool ValidPurchaseReferenceCreateBody(JsonElement body)
     {
-        if (!ExactProperties(body, "businessId", "referenceType", "code", "itemCode", "quantity", "purchaseBasis")
+        var expected = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("customerPublished", out _)
+            ? new[] { "businessId", "referenceType", "code", "itemCode", "quantity", "purchaseBasis", "customerPublished" }
+            : new[] { "businessId", "referenceType", "code", "itemCode", "quantity", "purchaseBasis" };
+        if (!ExactProperties(body, expected)
+            || body.TryGetProperty("customerPublished", out var publication) && publication.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
             || !ValidUuid(body.GetProperty("businessId"))
             || body.GetProperty("referenceType").ValueKind != JsonValueKind.String
             || body.GetProperty("referenceType").GetString() is not ("LOT" or "UNIQUE_PIECE")
             || body.GetProperty("code").ValueKind != JsonValueKind.String
             || !Regex.IsMatch(body.GetProperty("code").GetString() ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z")
+            || body.TryGetProperty("customerPublished", out publication) && publication.GetBoolean()
+                && body.GetProperty("referenceType").GetString() != "UNIQUE_PIECE"
             || body.GetProperty("itemCode").ValueKind != JsonValueKind.String
             || !Regex.IsMatch(body.GetProperty("itemCode").GetString() ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z")
             || body.GetProperty("quantity").ValueKind != JsonValueKind.String

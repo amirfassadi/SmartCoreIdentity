@@ -53,6 +53,8 @@ public sealed class CommerceCatalogHttp : IDisposable
         => Send(HttpMethod.Get, $"/v1/businesses/{businessId:D}/catalog-items/{itemId:D}",
             Array.Empty<byte>(), null, accessToken, identitySession, cancellation);
 
+
+
     public Task<CommerceCatalogResponse> DefinePurchaseReference(Guid businessId, JsonElement input,
         string idempotencyKey, string accessToken, Guid identitySession, CancellationToken cancellation)
     {
@@ -63,6 +65,27 @@ public sealed class CommerceCatalogHttp : IDisposable
         return Send(HttpMethod.Post, $"/v1/businesses/{businessId:D}/purchase-references",
             JsonSerializer.SerializeToUtf8Bytes(body, Json), idempotencyKey,
             accessToken, identitySession, cancellation);
+    }
+
+    public Task<CommerceCatalogResponse> ReadCustomerPiece(Guid businessId, string code,
+        string accessToken, Guid identitySession, CancellationToken cancellation)
+        => Send(HttpMethod.Get, $"/v1/businesses/{businessId:D}/customer-pieces/{Uri.EscapeDataString(code)}",
+            Array.Empty<byte>(), null, accessToken, identitySession, cancellation);
+
+    public async Task<CommerceCatalogResponse> ReadPublicPiece(Guid businessId, string code,
+        CancellationToken cancellation)
+    {
+        if (client is null) throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            $"/v1/public/businesses/{businessId:D}/customer-pieces/{Uri.EscapeDataString(code)}");
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation);
+        var responseBody = await ReadBounded(response, cancellation);
+        if (response.Content.Headers.ContentType?.MediaType != "application/json")
+            throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+        JsonElement result;
+        try { result = JsonDocument.Parse(responseBody).RootElement.Clone(); }
+        catch { throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE"); }
+        return new CommerceCatalogResponse((int)response.StatusCode, result);
     }
 
     public Task<CommerceCatalogResponse> ReadPurchaseReference(Guid businessId, Guid referenceId,
