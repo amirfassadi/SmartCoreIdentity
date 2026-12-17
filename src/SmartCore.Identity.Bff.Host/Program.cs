@@ -139,7 +139,64 @@ app.MapGet("/bff/public/pieces/{businessId}/{code}", async (
     if (!body.TryGetProperty("piece", out var piece) || piece.ValueKind != JsonValueKind.Object
         || !body.TryGetProperty("price", out var price))
         return Results.Json(new { error = new { code = "COMMERCE_UNAVAILABLE" } }, statusCode: 503);
-    return Results.Json(new { piece, price }, statusCode: 200);
+    if (!piece.TryGetProperty("code", out var pieceCode) || pieceCode.ValueKind != JsonValueKind.String
+        || !piece.TryGetProperty("title", out var pieceTitle) || pieceTitle.ValueKind != JsonValueKind.String
+        || !piece.TryGetProperty("weightGrams", out var weightGrams) || weightGrams.ValueKind != JsonValueKind.String
+        || !piece.TryGetProperty("karatLabel", out var karatLabel) || karatLabel.ValueKind != JsonValueKind.String
+        || !piece.TryGetProperty("purityPpm", out var purityPpm) || purityPpm.ValueKind != JsonValueKind.Number)
+        return Results.Json(new { error = new { code = "COMMERCE_UNAVAILABLE" } }, statusCode: 503);
+
+    object? projectedPrice = null;
+    if (price.ValueKind == JsonValueKind.Object)
+    {
+        if (!price.TryGetProperty("amountIrr", out var amountIrr) || amountIrr.ValueKind != JsonValueKind.String
+            || !price.TryGetProperty("amountToman", out var amountToman) || amountToman.ValueKind != JsonValueKind.String
+            || !price.TryGetProperty("currency", out var currency) || currency.GetString() != "IRR"
+            || !price.TryGetProperty("perUnit", out var perUnit) || perUnit.GetString() != "g"
+            || !price.TryGetProperty("status", out var priceStatus) || priceStatus.GetString() != "VALID"
+            || !price.TryGetProperty("updatedAt", out var updatedAt) || updatedAt.ValueKind != JsonValueKind.String
+            || !price.TryGetProperty("validUntil", out var validUntil) || validUntil.ValueKind != JsonValueKind.String
+            || !DateTimeOffset.TryParse(updatedAt.GetString(), out _) || !DateTimeOffset.TryParse(validUntil.GetString(), out _))
+            return Results.Json(new { error = new { code = "COMMERCE_UNAVAILABLE" } }, statusCode: 503);
+        projectedPrice = new
+        {
+            amountIrr = amountIrr.GetString(),
+            amountToman = amountToman.GetString(),
+            currency = "IRR",
+            perUnit = "g",
+            status = "VALID",
+            reason = (string?)null,
+            updatedAt = updatedAt.GetString(),
+            validUntil = validUntil.GetString()
+        };
+    }
+    else if (price.ValueKind != JsonValueKind.Null)
+    {
+        return Results.Json(new { error = new { code = "COMMERCE_UNAVAILABLE" } }, statusCode: 503);
+    }
+
+    var reason = projectedPrice is null && body.TryGetProperty("reason", out var unavailableReason)
+        && unavailableReason.ValueKind == JsonValueKind.String
+        ? unavailableReason.GetString() : null;
+    if (projectedPrice is null && reason is not ("PIECE_NOT_PRICEABLE" or "PIECE_INACTIVE" or "RATE_UNAVAILABLE"
+        or "RATE_MISMATCH" or "UNIT_MISMATCH" or "PURITY_MISMATCH" or "RATE_EXPIRED" or "RATE_STALE"
+        or "AMOUNT_BELOW_MINIMUM"))
+        return Results.Json(new { error = new { code = "COMMERCE_UNAVAILABLE" } }, statusCode: 503);
+    var projected = new
+    {
+        piece = new
+        {
+            code = pieceCode.GetString(),
+            title = pieceTitle.GetString(),
+            weightGrams = weightGrams.GetString(),
+            karatLabel = karatLabel.GetString(),
+            purityPpm = purityPpm.GetInt32()
+        },
+        price = projectedPrice,
+        status = projectedPrice is null ? "UNAVAILABLE" : "VALID",
+        reason
+    };
+    return Results.Json(projected, statusCode: 200);
 });
 if (configuration.ArazWebRoot is { } arazWebRoot)
 {
