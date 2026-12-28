@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SmartCore.Identity;
 
 namespace SmartCore.Identity.Bff.Host;
@@ -44,6 +45,17 @@ public sealed class InventoryWriteHttp : IDisposable
         string idempotencyKey, string accessToken, Guid identitySession, CancellationToken cancellation)
         => Send($"/v1/businesses/{businessId:D}/inventory/items/{itemId:D}/events", itemEvent,
             idempotencyKey, accessToken, identitySession, cancellation);
+
+    public Task<InventoryWriteResponse> RecordPurchaseReceipt(Guid businessId, Guid itemId, JsonElement input,
+        string idempotencyKey, string accessToken, Guid identitySession, CancellationToken cancellation)
+    {
+        var body = JsonNode.Parse(input.GetRawText())?.AsObject()
+            ?? throw new BusinessReadRejection(400, "INVALID_REQUEST");
+        body.Remove("businessId");
+        body.Remove("itemId");
+        return Send($"/v1/businesses/{businessId:D}/inventory/items/{itemId:D}/purchase-receipts",
+            JsonSerializer.SerializeToElement(body), idempotencyKey, accessToken, identitySession, cancellation);
+    }
 
     private async Task<InventoryWriteResponse> Send(string path, JsonElement body, string idempotencyKey,
         string accessToken, Guid identitySession, CancellationToken cancellation)

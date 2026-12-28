@@ -77,7 +77,7 @@ def account_checks(root, tls, private, env, identity_env, dotnet, validate_respo
         business_checks=runpy.run_path(str(root/'scripts/bff-business-checks.py'))['business_checks']
         business_fixture=business_checks(root,private,tls,env,identity_env,dotnet,email,password,
             os.environ['SMARTCORE_BUSINESS_ADMIN_DATABASE_URL'],env['SMARTCORE_BUSINESS_RUNTIME_ROLE'],business_control)
-        if os.environ.get('SMARTCORE_BUSINESS_INTRODUCTIONS_ONLY')=='yes':
+        if os.environ.get('SMARTCORE_BUSINESS_INTRODUCTIONS_ONLY')=='yes' or os.environ.get('SMARTCORE_ARAZ11_ONLY')=='yes':
             return business_fixture
     assert browser.request('/bff/login',login)[0]==409
     assert browser.request('/bff/me',{}, {'Origin':'https://foreign.invalid'})[0]==403

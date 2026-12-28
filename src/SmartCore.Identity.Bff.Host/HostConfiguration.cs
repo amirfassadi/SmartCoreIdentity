@@ -14,6 +14,7 @@ public sealed record HostConfiguration(string Database, Uri IdentityOrigin, stri
     bool InventoryWriteEnabled, Uri? InventoryOrigin, byte[]? InventoryServiceKey,
     bool CommerceCatalogEnabled, Uri? CommerceCatalogOrigin, byte[]? CommerceCatalogServiceKey,
     bool TradingManualRatesEnabled,
+    bool FinanceEnabled, Uri? FinanceOrigin, byte[]? FinanceServiceKey,
     bool PlatformReferralEnabled, Uri? GrowthOrigin, byte[]? GrowthBffSourceKey, Guid? PlatformId)
 {
     public static HostConfiguration Load(IConfiguration configuration, IHostEnvironment environment)
@@ -108,6 +109,30 @@ public sealed record HostConfiguration(string Database, Uri IdentityOrigin, stri
                 || inventoryServiceKey is not null && commerceCatalogServiceKey.SequenceEqual(inventoryServiceKey))
                 throw new InvalidOperationException("Commerce catalog service key must be valid and distinct.");
         }
+        var financeEnabled = configuration.GetValue("Bff:FinanceEnabled", false);
+        Uri? financeOrigin = null;
+        byte[]? financeServiceKey = null;
+        if (financeEnabled)
+        {
+            if (!businessReadEnabled)
+                throw new InvalidOperationException("Finance flows require Business authorization.");
+            financeOrigin = new Uri(Required("Bff:FinanceOrigin"), UriKind.Absolute);
+            if (financeOrigin.Scheme != "http" || financeOrigin.Host != "127.0.0.1"
+                || financeOrigin.UserInfo.Length != 0 || financeOrigin.Query.Length != 0
+                || financeOrigin.Fragment.Length != 0 || financeOrigin.AbsolutePath != "/")
+                throw new InvalidOperationException("Finance requires a private IPv4 loopback HTTP origin.");
+            var encodedKey = Required("Bff:FinanceServiceKey");
+            if (!System.Text.RegularExpressions.Regex.IsMatch(encodedKey, @"\A[A-Za-z0-9_-]{43}\z"))
+                throw new InvalidOperationException("Finance service authentication key must be 32-byte base64url.");
+            financeServiceKey = Convert.FromBase64String(encodedKey.Replace('-', '+').Replace('_', '/') + "=");
+            if (financeServiceKey.Length != 32
+                || Convert.ToBase64String(financeServiceKey).TrimEnd('=').Replace('+', '-').Replace('/', '_') != encodedKey
+                || encodedKey == client || encodedKey == receipt
+                || businessServiceKey is not null && financeServiceKey.SequenceEqual(businessServiceKey)
+                || inventoryServiceKey is not null && financeServiceKey.SequenceEqual(inventoryServiceKey)
+                || commerceCatalogServiceKey is not null && financeServiceKey.SequenceEqual(commerceCatalogServiceKey))
+                throw new InvalidOperationException("Finance service key must be valid and distinct.");
+        }
         var platformReferralEnabled = configuration.GetValue("Bff:PlatformReferralEnabled", false);
         Uri? growthOrigin = null;
         byte[]? growthBffSourceKey = null;
@@ -185,6 +210,7 @@ public sealed record HostConfiguration(string Database, Uri IdentityOrigin, stri
             businessOrigin, businessServiceKey, arazWebRoot, inventoryWriteEnabled, inventoryOrigin,
             inventoryServiceKey, commerceCatalogEnabled, commerceCatalogOrigin, commerceCatalogServiceKey,
             tradingManualRatesEnabled,
+            financeEnabled, financeOrigin, financeServiceKey,
             platformReferralEnabled, growthOrigin,
             growthBffSourceKey, platformId);
     }

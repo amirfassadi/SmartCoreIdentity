@@ -144,13 +144,27 @@ public sealed class BrowserCommerceCatalog(BffRefresh core, CommerceCatalogHttp 
             || !document.TryGetProperty("documentReference", out var reference)
             || reference.ValueKind != JsonValueKind.String
             || !document.TryGetProperty("quantity", out var quantity) || quantity.ValueKind != JsonValueKind.Object
-            || !quantity.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String
-            || !document.TryGetProperty("totalAmountIrr", out var total) || total.ValueKind != JsonValueKind.String
-            || total.GetString() is not { Length: > 0 and <= 18 }
-            || !document.TryGetProperty("unitPriceNumeratorIrr", out var numerator)
-            || numerator.ValueKind != JsonValueKind.String
-            || !document.TryGetProperty("unitPriceDenominatorIrr", out var denominator)
-            || denominator.ValueKind != JsonValueKind.String)
+            || !quantity.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String)
+            throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
+        var hasNestedCost = document.TryGetProperty("cost", out var cost)
+            && cost.ValueKind == JsonValueKind.Object
+            && cost.TryGetProperty("totalAmountIrr", out var nestedTotal)
+            && nestedTotal.ValueKind == JsonValueKind.String
+            && nestedTotal.GetString() is { Length: > 0 and <= 18 }
+            && cost.TryGetProperty("unitPrice", out var unitPrice)
+            && unitPrice.ValueKind == JsonValueKind.Object
+            && unitPrice.TryGetProperty("numeratorIrr", out var nestedNumerator)
+            && nestedNumerator.ValueKind == JsonValueKind.String
+            && unitPrice.TryGetProperty("denominatorIrr", out var nestedDenominator)
+            && nestedDenominator.ValueKind == JsonValueKind.String;
+        var hasFlatCost = document.TryGetProperty("totalAmountIrr", out var total)
+            && total.ValueKind == JsonValueKind.String
+            && total.GetString() is { Length: > 0 and <= 18 }
+            && document.TryGetProperty("unitPriceNumeratorIrr", out var numerator)
+            && numerator.ValueKind == JsonValueKind.String
+            && document.TryGetProperty("unitPriceDenominatorIrr", out var denominator)
+            && denominator.ValueKind == JsonValueKind.String;
+        if (!hasNestedCost && !hasFlatCost)
             throw new BusinessReadRejection(503, "COMMERCE_UNAVAILABLE");
     }
 

@@ -10,10 +10,16 @@ const idempotentBffWrites = new Set([
   '/bff/business/create',
   '/bff/business/capabilities',
   '/bff/business/catalog-items/create',
+  '/bff/business/purchase-documents/create',
   '/bff/business/purchase-references/create',
   '/bff/business/manual-rates/publish',
   '/bff/inventory/items/register',
   '/bff/inventory/events/record',
+  '/bff/inventory/purchase-receipts/create',
+  '/bff/finance/obligations/create',
+  '/bff/finance/payments/create',
+  '/bff/finance/payments/confirm',
+  '/bff/finance/payments/reject',
 ]);
 const arazStaticPaths = new Set([
   '/',

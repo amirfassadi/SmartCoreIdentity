@@ -39,6 +39,8 @@ business_port_value = test_business_port()
 inventory_e2e = os.environ.get('SMARTCORE_INVENTORY_WRITE_E2E') == 'yes'
 inventory_port_value = int(os.environ.get('SMARTCORE_INVENTORY_E2E_PORT', '5281'))
 commerce_port_value = int(os.environ.get('SMARTCORE_COMMERCE_E2E_PORT', '5282'))
+finance_e2e = os.environ.get('SMARTCORE_FINANCE_E2E') == 'yes'
+finance_port_value = int(os.environ.get('SMARTCORE_FINANCE_E2E_PORT', '5283'))
 growth_e2e = os.environ.get('SMARTCORE_GROWTH_REFERRAL_E2E') == 'yes'
 growth_port_value = test_growth_port() if growth_e2e else None
 bff_ports = araz_bff_ports()
@@ -63,6 +65,11 @@ if inventory_e2e:
         ('127.0.0.1', inventory_port_value),
         ('127.0.0.1', commerce_port_value),
     ])
+if finance_e2e:
+    if not inventory_e2e:
+        raise AssertionError('Finance HTTP acceptance requires the live Inventory write harness.')
+    assert os.environ.get('SMARTCORE_FINANCE_TEST_RUNTIME_URL')
+    listeners.append(('127.0.0.1', finance_port_value))
 if growth_e2e:
     if not b2 and os.environ.get('SMARTCORE_BUSINESS_E2E') != 'yes':
         raise AssertionError('Growth acceptance requires the B2 registration or live Business harness.')
@@ -146,6 +153,12 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
             'Bff__InventoryServiceKey':os.environ['SMARTCORE_INVENTORY_BFF_SERVICE_KEY'],
             'Bff__CommerceCatalogOrigin':os.environ['SMARTCORE_COMMERCE_CATALOG_ORIGIN'],
             'Bff__CommerceCatalogServiceKey':os.environ['SMARTCORE_COMMERCE_BFF_SERVICE_KEY'],
+        })
+    if finance_e2e:
+        env.update({
+            'Bff__FinanceEnabled':'true',
+            'Bff__FinanceOrigin':f'http://127.0.0.1:{finance_port_value}/',
+            'Bff__FinanceServiceKey':os.environ['SMARTCORE_FINANCE_BFF_SERVICE_KEY'],
         })
     if os.environ.get('SMARTCORE_ARAZ_WEB_ENABLED') == 'true':
         web_root = Path(os.environ.get(
@@ -290,6 +303,7 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
                     'BUSINESS_GROWTH_SOURCE_KEY':growth_keys['business'],
                 } if growth_e2e else {}),
                 'BUSINESS_INVENTORY_SERVICE_KEY':os.environ['SMARTCORE_BUSINESS_INVENTORY_SERVICE_KEY'] if inventory_e2e else '',
+                'BUSINESS_FINANCE_SERVICE_KEY':os.environ['SMARTCORE_BUSINESS_FINANCE_SERVICE_KEY'] if finance_e2e else '',
                 'BUSINESS_COMMERCE_CATALOG_SERVICE_KEY':os.environ['SMARTCORE_BUSINESS_COMMERCE_CATALOG_SERVICE_KEY'] if inventory_e2e else '',
             })
             business_process_holder = {'process':None}
@@ -332,6 +346,27 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
                 'start':start_business,'stop':stop_business,
                 'commerce_stop':stop_commerce,'commerce_start':start_commerce,
             }
+            if finance_e2e:
+                def start_finance():
+                    start_private_host(
+                        finance_env, Path('src/http/financeHost.js'),
+                        Path(os.environ['SMARTCORE_FINANCE_HOST_CWD']), finance_process_holder,
+                        finance_port_value, 'Finance',
+                    )
+                    print('HEALTH PASS: private Finance host uses its isolated runtime PostgreSQL role.')
+                business_control['finance_start'] = start_finance
+            if finance_e2e:
+                assert inventory_e2e
+                finance_env = process_environment({
+                    'FINANCE_ENVIRONMENT':'Testing',
+                    'FINANCE_INTERNAL_HOST':'127.0.0.1',
+                    'FINANCE_INTERNAL_PORT':str(finance_port_value),
+                    'FINANCE_DATABASE_URL':os.environ['SMARTCORE_FINANCE_TEST_RUNTIME_URL'],
+                    'FINANCE_BFF_SERVICE_KEY':os.environ['SMARTCORE_FINANCE_BFF_SERVICE_KEY'],
+                    'FINANCE_BUSINESS_SERVICE_KEY':os.environ['SMARTCORE_FINANCE_BUSINESS_SERVICE_KEY'],
+                    'FINANCE_BUSINESS_ORIGIN':business_internal_origin,
+                })
+                finance_process_holder = {'process':None}
             if inventory_e2e:
                 commerce_env = process_environment({
                     'COMMERCE_ENVIRONMENT':'Testing',
@@ -398,6 +433,8 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
         if business_e2e:
             business_control['start']()
             print(f'HEALTH PASS: Business /health/ready HTTP 204 (Testing, isolated test database, loopback port {business_port_value}).')
+            if finance_e2e:
+                business_control['finance_start']()
         for port in bff_ports:
             process = subprocess.Popen([dotnet, assembly], env=process_environment({**env,'ASPNETCORE_URLS':f'http://127.0.0.1:{port};https://127.0.0.1:{port+100}', 'Kestrel__Certificates__Default__Path':str(directory/'tls.pfx'), 'Kestrel__Certificates__Default__Password':password}), stdout=subprocess.DEVNULL, stderr=bff_log)
             processes.append(process)
@@ -417,6 +454,13 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
                 assert capabilities.get('businessCreationEnabled') is True, (
                     f'BFF {port} did not enable the isolated self-service Business acceptance route.'
                 )
+                if finance_e2e:
+                    assert capabilities.get('financePaymentsEnabled') is True, (
+                        f'BFF {port} did not enable Finance payments in the acceptance route.'
+                    )
+                    assert capabilities.get('counterpartyBalanceEnabled') is True, (
+                        f'BFF {port} did not enable counterparty balances in the acceptance route.'
+                    )
             if env.get('Bff__ArazWebRoot'):
                 index = opener.open(f'http://127.0.0.1:{port}/index.html', timeout=5).read().decode('utf-8')
                 assert '<html lang="fa" dir="rtl">' in index, f'BFF {port} did not serve its configured index.html.'

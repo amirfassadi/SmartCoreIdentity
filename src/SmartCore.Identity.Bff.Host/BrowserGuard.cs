@@ -12,6 +12,7 @@ namespace SmartCore.Identity.Bff.Host;
 
 public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery antiforgery, BrowserAccounts accounts,
     BrowserBusinessRead businessRead, BrowserInventoryWrite inventoryWrite, BrowserCommerceCatalog commerceCatalog,
+    BrowserFinance finance,
     BrowserRegistration registration, BrowserRecovery recovery,
     BrowserPlatformReferrals platformReferrals, IConfiguration settings)
 {
@@ -46,6 +47,16 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         ["/bff/business/manual-rates/history"] = "POST",
         ["/bff/inventory/items/register"] = "POST",
         ["/bff/inventory/events/record"] = "POST",
+        ["/bff/inventory/purchase-receipts/create"] = "POST",
+        ["/bff/finance/obligations/create"] = "POST",
+        ["/bff/finance/obligations/list"] = "POST",
+        ["/bff/finance/payments/create"] = "POST",
+        ["/bff/finance/payments/confirm"] = "POST",
+        ["/bff/finance/payments/reject"] = "POST",
+        ["/bff/finance/payments/list"] = "POST",
+        ["/bff/finance/payments/read"] = "POST",
+        ["/bff/finance/balances/read"] = "POST",
+        ["/bff/finance/ledger/list"] = "POST",
         ["/bff/platform-referrals/resolve"] = "POST",
         ["/bff/platform-referrals/issue"] = "POST",
         ["/bff/platform-referrals/accept"] = "POST",
@@ -142,6 +153,8 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                         ? ValidManualRateBody(path, json.RootElement)
                     : path == "/bff/inventory/items/register" ? ValidInventoryRegisterBody(json.RootElement)
                     : path == "/bff/inventory/events/record" ? ValidInventoryEventBody(json.RootElement)
+                    : path == "/bff/inventory/purchase-receipts/create" ? ValidPurchaseReceiptCreateBody(json.RootElement)
+                    : path.StartsWith("/bff/finance/", StringComparison.Ordinal) ? ValidFinanceBody(path, json.RootElement)
                     : isPlatformReferral ? ValidPlatformReferralBody(path, json.RootElement)
                     : ValidBody(path, json.RootElement))) { await Error(context, 400, "VALIDATION_FAILED"); return; }
                 if (isRecovery) context.Items["browser-recovery"] = json.RootElement.Clone();
@@ -253,15 +266,34 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                         }
                     }
                 }
-                if (path is "/bff/inventory/items/register" or "/bff/inventory/events/record") {
+                if (path is "/bff/inventory/items/register" or "/bff/inventory/events/record"
+                    or "/bff/inventory/purchase-receipts/create") {
                     context.Items["inventory-business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
                     context.Items["inventory-idempotency-key"] = InventoryIdempotencyKey(context);
                     if (path == "/bff/inventory/items/register")
                         context.Items["inventory-item"] = json.RootElement.GetProperty("item").Clone();
-                    else {
+                    else if (path == "/bff/inventory/events/record") {
                         context.Items["inventory-item-id"] = Guid.Parse(json.RootElement.GetProperty("itemId").GetString()!);
                         context.Items["inventory-event"] = json.RootElement.GetProperty("event").Clone();
+                    } else {
+                        context.Items["inventory-item-id"] = Guid.Parse(json.RootElement.GetProperty("itemId").GetString()!);
+                        context.Items["purchase-receipt-input"] = json.RootElement.Clone();
                     }
+                }
+                if (path.StartsWith("/bff/finance/", StringComparison.Ordinal)) {
+                    context.Items["finance-business-id"] = Guid.Parse(json.RootElement.GetProperty("businessId").GetString()!);
+                    if (path is "/bff/finance/obligations/create" or "/bff/finance/payments/create"
+                        or "/bff/finance/payments/confirm" or "/bff/finance/payments/reject") {
+                        context.Items["finance-idempotency-key"] = InventoryIdempotencyKey(context);
+                    }
+                    if (path is "/bff/finance/payments/confirm" or "/bff/finance/payments/reject"
+                        or "/bff/finance/payments/read")
+                        context.Items["finance-payment-id"] = Guid.Parse(json.RootElement.GetProperty("paymentId").GetString()!);
+                    if (json.RootElement.TryGetProperty("partyType", out var financePartyType))
+                        context.Items["finance-party-type"] = financePartyType.GetString();
+                    if (json.RootElement.TryGetProperty("partyId", out var financePartyId))
+                        context.Items["finance-party-id"] = Guid.Parse(financePartyId.GetString()!);
+                    context.Items["finance-input"] = json.RootElement.Clone();
                 }
                 if (path == "/bff/login") context.Items["browser-login"] = new LoginRequest(
                     json.RootElement.TryGetProperty("email", out var e) ? e.GetString()!.ToLowerInvariant() : null,
@@ -421,17 +453,57 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                     await businessRead.GetMyCustomerRelationshipStatus(context, (Guid)context.Items["business-id"]!);
                 } else await businessRead.Handle(context, (Guid)context.Items["business-id"]!);
             }
-            else if (path is "/bff/inventory/items/register" or "/bff/inventory/events/record") {
+            else if (path is "/bff/inventory/items/register" or "/bff/inventory/events/record"
+                or "/bff/inventory/purchase-receipts/create") {
                 if (!configuration.InventoryWriteEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
                 var businessId = (Guid)context.Items["inventory-business-id"]!;
-                var key = (string)context.Items["inventory-idempotency-key"]!;
-                if (path == "/bff/inventory/items/register")
-                    await inventoryWrite.RegisterItem(context, businessId,
-                        (JsonElement)context.Items["inventory-item"]!, key);
+                if (path == "/bff/inventory/purchase-receipts/create")
+                    await inventoryWrite.RecordPurchaseReceipt(context, businessId,
+                        (Guid)context.Items["inventory-item-id"]!, (JsonElement)context.Items["purchase-receipt-input"]!,
+                        (string)context.Items["inventory-idempotency-key"]!);
+                else {
+                    var key = (string)context.Items["inventory-idempotency-key"]!;
+                    if (path == "/bff/inventory/items/register")
+                        await inventoryWrite.RegisterItem(context, businessId,
+                            (JsonElement)context.Items["inventory-item"]!, key);
+                    else
+                        await inventoryWrite.RecordEvent(context, businessId,
+                            (Guid)context.Items["inventory-item-id"]!,
+                            (JsonElement)context.Items["inventory-event"]!, key);
+                }
+            }
+            else if (path.StartsWith("/bff/finance/", StringComparison.Ordinal)) {
+                if (!configuration.FinanceEnabled) { await Error(context, 503, "BFF_UNAVAILABLE"); return; }
+                var financeBusinessId = (Guid)context.Items["finance-business-id"]!;
+                var financeInput = (JsonElement)context.Items["finance-input"]!;
+                if (path == "/bff/finance/obligations/create")
+                    await finance.RecordObligation(context, financeBusinessId, financeInput,
+                        (string)context.Items["finance-idempotency-key"]!);
+                else if (path == "/bff/finance/obligations/list")
+                    await finance.ListObligations(context, financeBusinessId, PartyTypeItem(context), PartyIdItem(context));
+                else if (path == "/bff/finance/payments/create")
+                    await finance.RecordPayment(context, financeBusinessId, financeInput,
+                        (string)context.Items["finance-idempotency-key"]!);
+                else if (path == "/bff/finance/payments/confirm")
+                    await finance.ConfirmPayment(context, financeBusinessId,
+                        (Guid)context.Items["finance-payment-id"]!, financeInput,
+                        (string)context.Items["finance-idempotency-key"]!);
+                else if (path == "/bff/finance/payments/reject")
+                    await finance.RejectPayment(context, financeBusinessId,
+                        (Guid)context.Items["finance-payment-id"]!, financeInput,
+                        (string)context.Items["finance-idempotency-key"]!);
+                else if (path == "/bff/finance/payments/read")
+                    await finance.GetPayment(context, financeBusinessId, (Guid)context.Items["finance-payment-id"]!);
+                else if (path == "/bff/finance/payments/list")
+                    await finance.ListPayments(context, financeBusinessId, PartyTypeItem(context), PartyIdItem(context));
+                else if (path == "/bff/finance/balances/read")
+                    await finance.GetPartyBalance(context, financeBusinessId,
+                        (string)context.Items["finance-party-type"]!, (Guid)context.Items["finance-party-id"]!,
+                        financeInput.GetProperty("currency").GetString()!);
                 else
-                    await inventoryWrite.RecordEvent(context, businessId,
-                        (Guid)context.Items["inventory-item-id"]!,
-                        (JsonElement)context.Items["inventory-event"]!, key);
+                    await finance.ListPartyLedger(context, financeBusinessId,
+                        (string)context.Items["finance-party-type"]!, (Guid)context.Items["finance-party-id"]!,
+                        financeInput.TryGetProperty("limit", out var limit) ? limit.GetInt32() : 100);
             }
             else await accounts.Handle(context, path);
         } catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
@@ -636,11 +708,27 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
     {
         if (body.ValueKind != JsonValueKind.Object) return false;
         var names = body.EnumerateObject().Select(property => property.Name).ToArray();
-        if (names.Length != 12 || names.Distinct(StringComparer.Ordinal).Count() != 12
+        if (names.Length != 14 || names.Distinct(StringComparer.Ordinal).Count() != 14
             || names.Any(name => name is not ("businessId" or "documentType" or "documentReference"
                 or "sourceOrigin" or "purchaseDate" or "itemCode" or "referenceType" or "referenceCode"
-                or "quantity" or "basis" or "currency" or "owner"))) return false;
+                or "quantity" or "basis" or "currency" or "owner" or "seller" or "actualWeight"))) return false;
         if (!ValidUuid(body.GetProperty("businessId"))) return false;
+        var seller = body.GetProperty("seller");
+        if (seller.ValueKind == JsonValueKind.Object) {
+            if (!ExactProperties(seller, "type", "id", "displayName")
+                || seller.GetProperty("type").ValueKind != JsonValueKind.String
+                || seller.GetProperty("type").GetString() is not ("PERSON" or "COMPANY")
+                || !ValidUuid(seller.GetProperty("id"))
+                || seller.GetProperty("displayName").ValueKind != JsonValueKind.String
+                || seller.GetProperty("displayName").GetString() is not { } sellerName
+                || sellerName.Normalize(System.Text.NormalizationForm.FormC).Trim() is not { Length: >= 2 and <= 200 } normalized
+                || normalized.Any(char.IsControl)) return false;
+        } else if (seller.ValueKind != JsonValueKind.Null) return false;
+        var actualWeight = body.GetProperty("actualWeight");
+        if (actualWeight.ValueKind == JsonValueKind.String) {
+            if (!Regex.IsMatch(actualWeight.GetString() ?? "", @"\A[1-9][0-9]*(?:\.[0-9]{1,6})?\z")
+                && !Regex.IsMatch(actualWeight.GetString() ?? "", @"\A0\.[0-9]{0,5}[1-9][0-9]{0,4}\z")) return false;
+        } else if (actualWeight.ValueKind != JsonValueKind.Null) return false;
         bool Text(string name, int min, int max) => body.GetProperty(name).ValueKind == JsonValueKind.String
             && body.GetProperty(name).GetString() is { } value
             && value.Length >= min && value.Length <= max && !value.Any(char.IsControl);
@@ -673,6 +761,145 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         return !hasType || referenceType.GetString() is "LOT" or "UNIQUE_PIECE"
             && referenceCode.ValueKind == JsonValueKind.String
             && Regex.IsMatch(referenceCode.GetString() ?? "", @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z");
+    }
+    private static string? PartyTypeItem(HttpContext context)
+        => context.Items.TryGetValue("finance-party-type", out var value) ? value as string : null;
+    private static string? PartyIdItem(HttpContext context)
+        => context.Items.TryGetValue("finance-party-id", out var value) ? ((Guid)value!).ToString("D") : null;
+    private static bool ValidPurchaseReceiptCreateBody(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return false;
+        var names = body.EnumerateObject().Select(property => property.Name).ToArray();
+        if (names.Distinct(StringComparer.Ordinal).Count() != names.Length
+            || names.Any(name => name is not ("businessId" or "itemId" or "purchaseDocument"
+                or "quantity" or "reason" or "owner"))) return false;
+        if (!ValidUuid(body.GetProperty("businessId")) || !ValidUuid(body.GetProperty("itemId"))) return false;
+        if (body.GetProperty("quantity").ValueKind != JsonValueKind.String
+            || !Regex.IsMatch(body.GetProperty("quantity").GetString() ?? "", @"\A[0-9]+(?:\.[0-9]{1,6})?\z")) return false;
+        if (body.GetProperty("reason").ValueKind != JsonValueKind.String
+            || body.GetProperty("reason").GetString() is not { Length: > 0 and <= 500 } reason
+            || string.IsNullOrWhiteSpace(reason) || reason.Any(char.IsControl)) return false;
+        var document = body.GetProperty("purchaseDocument");
+        if (!ExactProperties(document, "documentId", "documentType", "seller", "quantity", "actualWeight")) return false;
+        if (!ValidUuid(document.GetProperty("documentId"))
+            || document.GetProperty("documentType").ValueKind != JsonValueKind.String
+            || document.GetProperty("documentType").GetString() is not ("OPENING" or "PURCHASE")) return false;
+        if (document.GetProperty("quantity").ValueKind != JsonValueKind.String
+            || !Regex.IsMatch(document.GetProperty("quantity").GetString() ?? "", @"\A[0-9]+(?:\.[0-9]{1,6})?\z")) return false;
+        var actualWeight = document.GetProperty("actualWeight");
+        if (actualWeight.ValueKind == JsonValueKind.String) {
+            if (!Regex.IsMatch(actualWeight.GetString() ?? "", @"\A[0-9]+(?:\.[0-9]{1,6})?\z")) return false;
+        } else if (actualWeight.ValueKind != JsonValueKind.Null) return false;
+        var seller = document.GetProperty("seller");
+        if (seller.ValueKind == JsonValueKind.Object) {
+            if (!ExactProperties(seller, "type", "id", "displayName")
+                || seller.GetProperty("type").ValueKind != JsonValueKind.String
+                || seller.GetProperty("type").GetString() is not ("PERSON" or "COMPANY")
+                || !ValidUuid(seller.GetProperty("id"))
+                || seller.GetProperty("displayName").ValueKind != JsonValueKind.String
+                || seller.GetProperty("displayName").GetString() is not { } sellerName
+                || sellerName.Normalize(System.Text.NormalizationForm.FormC).Trim() is not { Length: >= 2 and <= 200 }
+                || sellerName.Any(char.IsControl)) return false;
+        } else if (seller.ValueKind != JsonValueKind.Null) return false;
+        if (body.TryGetProperty("owner", out var owner)
+            && (!ExactProperties(owner, "type", "id")
+                || owner.GetProperty("type").ValueKind != JsonValueKind.String
+                || owner.GetProperty("type").GetString() is not ("BUSINESS" or "PERSON")
+                || !ValidUuid(owner.GetProperty("id")))) return false;
+        return true;
+    }
+    private static bool ValidFinanceBody(string path, JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return false;
+        var names = body.EnumerateObject().Select(property => property.Name).ToArray();
+        if (names.Distinct(StringComparer.Ordinal).Count() != names.Length
+            || !body.TryGetProperty("businessId", out var financeBusinessId) || !ValidUuid(financeBusinessId)) return false;
+        bool Present(string name) => body.TryGetProperty(name, out _);
+        bool Text(string name, int min, int max) => Present(name)
+            && body.GetProperty(name).ValueKind == JsonValueKind.String
+            && body.GetProperty(name).GetString() is { } value && value.Length >= min && value.Length <= max;
+        bool Party(string name = "party") => Present(name) && body.GetProperty(name).ValueKind == JsonValueKind.Object
+            && ExactProperties(body.GetProperty(name), "type", "id", "displayName")
+            && body.GetProperty(name).GetProperty("type").ValueKind == JsonValueKind.String
+            && body.GetProperty(name).GetProperty("type").GetString() is "PERSON" or "COMPANY"
+            && ValidUuid(body.GetProperty(name).GetProperty("id"))
+            && body.GetProperty(name).GetProperty("displayName").ValueKind == JsonValueKind.String
+            && body.GetProperty(name).GetProperty("displayName").GetString() is { Length: >= 1 and <= 200 };
+        bool Source() => Present("source") && body.GetProperty("source").ValueKind == JsonValueKind.Object
+            && ExactProperties(body.GetProperty("source"), "type", "id")
+            && body.GetProperty("source").GetProperty("type").ValueKind == JsonValueKind.String
+            && Regex.IsMatch(body.GetProperty("source").GetProperty("type").GetString() ?? "", @"\A[A-Z][A-Z0-9_]{0,63}\z")
+            && body.GetProperty("source").GetProperty("id").ValueKind == JsonValueKind.String
+            && body.GetProperty("source").GetProperty("id").GetString() is { Length: >= 1 and <= 128 };
+        bool PositiveAmount(string name = "amount") => Present(name) && body.GetProperty(name).ValueKind == JsonValueKind.String
+            && Regex.IsMatch(body.GetProperty(name).GetString() ?? "", @"\A[1-9][0-9]{0,18}\z");
+        bool Currency(string name = "currency") => Present(name) && body.GetProperty(name).ValueKind == JsonValueKind.String
+            && body.GetProperty(name).GetString() is "IRR" or "TOMAN";
+        var allowed = path switch {
+            "/bff/finance/obligations/create" => new[] { "businessId", "source", "obligationKind", "party",
+                "currency", "amount", "direction", "issuedOn", "reason" },
+            "/bff/finance/obligations/list" => new[] { "businessId", "partyType", "partyId" },
+            "/bff/finance/payments/create" => new[] { "businessId", "source", "direction", "purchaseDocumentId",
+                "party", "currency", "amount", "allocations", "receiptReference", "reason" },
+            "/bff/finance/payments/confirm" => new[] { "businessId", "paymentId", "reason" },
+            "/bff/finance/payments/reject" => new[] { "businessId", "paymentId", "reason" },
+            "/bff/finance/payments/list" => new[] { "businessId", "partyType", "partyId" },
+            "/bff/finance/payments/read" => new[] { "businessId", "paymentId" },
+            "/bff/finance/balances/read" => new[] { "businessId", "partyType", "partyId", "currency" },
+            "/bff/finance/ledger/list" => new[] { "businessId", "partyType", "partyId", "limit" },
+            _ => Array.Empty<string>()
+        };
+        if (allowed.Length == 0 || names.Any(name => !allowed.Contains(name))) return false;
+        bool PartyFields() => Present("partyType") && Present("partyId")
+            && body.GetProperty("partyType").ValueKind == JsonValueKind.String
+            && body.GetProperty("partyType").GetString() is "PERSON" or "COMPANY"
+            && ValidUuid(body.GetProperty("partyId"));
+        if (path == "/bff/finance/obligations/create") {
+            if (!Source() || !Party() || !Currency() || !PositiveAmount() || !Text("reason", 1, 500)) return false;
+            if (!Present("obligationKind") || body.GetProperty("obligationKind").ValueKind != JsonValueKind.String
+                || body.GetProperty("obligationKind").GetString() is not ("PURCHASE" or "SALE" or "COURIER_FEE" or "OPENING")) return false;
+            if (Present("direction") && (body.GetProperty("direction").ValueKind != JsonValueKind.String
+                || body.GetProperty("direction").GetString() is not ("PAYABLE" or "RECEIVABLE"))) return false;
+            if (Present("issuedOn") && (body.GetProperty("issuedOn").ValueKind != JsonValueKind.String
+                || !Regex.IsMatch(body.GetProperty("issuedOn").GetString() ?? "", @"\A\d{4}-\d{2}-\d{2}\z"))) return false;
+            return names.All(name => body.GetProperty(name).ValueKind != JsonValueKind.Undefined);
+        }
+        if (path is "/bff/finance/obligations/list" or "/bff/finance/payments/list") {
+            return names.Length == 1 || PartyFields() && names.Length == 3;
+        }
+        if (path == "/bff/finance/payments/create") {
+            if (!Source() || !Party() || !Currency() || !PositiveAmount() || !Text("reason", 1, 500)) return false;
+            if (!Present("direction") || body.GetProperty("direction").ValueKind != JsonValueKind.String
+                || body.GetProperty("direction").GetString() is not ("OUTGOING" or "INCOMING")) return false;
+            if (!Present("allocations") || body.GetProperty("allocations").ValueKind != JsonValueKind.Array
+                || body.GetProperty("allocations").GetArrayLength() > 20) return false;
+            foreach (var allocation in body.GetProperty("allocations").EnumerateArray()) {
+                if (allocation.ValueKind != JsonValueKind.Object
+                    || !ExactProperties(allocation, "obligationId", "amount")
+                    || !ValidUuid(allocation.GetProperty("obligationId"))
+                    || allocation.GetProperty("amount").ValueKind != JsonValueKind.String
+                    || !Regex.IsMatch(allocation.GetProperty("amount").GetString() ?? "", @"\A[1-9][0-9]{0,18}\z")) return false;
+            }
+            if (body.GetProperty("direction").GetString() == "OUTGOING") {
+                if (!Present("purchaseDocumentId") || !ValidUuid(body.GetProperty("purchaseDocumentId"))
+                    || body.GetProperty("allocations").GetArrayLength() == 0) return false;
+            } else if (Present("purchaseDocumentId") && body.GetProperty("purchaseDocumentId").ValueKind != JsonValueKind.Null) return false;
+            if (Present("receiptReference") && body.GetProperty("receiptReference").ValueKind != JsonValueKind.Null
+                && !Text("receiptReference", 1, 200)) return false;
+            return true;
+        }
+        if (path is "/bff/finance/payments/confirm" or "/bff/finance/payments/reject" or "/bff/finance/payments/read") {
+            if (!Present("paymentId") || !ValidUuid(body.GetProperty("paymentId"))) return false;
+            if (path == "/bff/finance/payments/read") return names.Length == 2;
+            if (path == "/bff/finance/payments/reject") return Present("reason") && Text("reason", 1, 500);
+            return !Present("reason") || Text("reason", 1, 500);
+        }
+        if (path == "/bff/finance/balances/read") return PartyFields() && Currency();
+        if (path == "/bff/finance/ledger/list") {
+            return PartyFields() && (!Present("limit") || body.GetProperty("limit").ValueKind == JsonValueKind.Number
+                && body.GetProperty("limit").TryGetInt32(out var limit) && limit is >= 1 and <= 500);
+        }
+        return false;
     }
     private static string InventoryIdempotencyKey(HttpContext context)
     {

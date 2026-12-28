@@ -13,6 +13,10 @@ public sealed class BrowserInventoryWrite(BffRefresh core, InventoryWriteHttp in
         => Execute(context, (access, cancellation) => inventory.RecordEvent(
             businessId, itemId, itemEvent, key, access.AccessToken, access.SessionId, cancellation));
 
+    public Task RecordPurchaseReceipt(HttpContext context, Guid businessId, Guid itemId, JsonElement input, string key)
+        => Execute(context, (access, cancellation) => inventory.RecordPurchaseReceipt(
+            businessId, itemId, input, key, access.AccessToken, access.SessionId, cancellation));
+
     private async Task Execute(HttpContext context,
         Func<BffAccess, CancellationToken, Task<InventoryWriteResponse>> write)
     {

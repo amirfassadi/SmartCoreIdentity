@@ -393,6 +393,188 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
     assert owner_one.business(business_two)[0] == 404
     assert owner_one.business(business_one, extra_body={"personId": people["ownerTwo"], "role": "OWNER"})[0] == 400
 
+    if os.environ.get("SMARTCORE_ARAZ11_ONLY") == "yes":
+        assert os.environ.get("SMARTCORE_FINANCE_E2E") == "yes", "ARAZ-11 acceptance requires SMARTCORE_FINANCE_E2E=yes."
+        def finance_error_code(body):
+            if not isinstance(body, dict):
+                return None
+            nested = body.get("error")
+            return body.get("code") or (nested.get("code") if isinstance(nested, dict) else None)
+
+        def balance_of(party):
+            status, data, _ = owner_one.request("/bff/finance/balances/read", {
+                "businessId": business_one, "partyType": party["type"],
+                "partyId": party["id"], "currency": "TOMAN",
+            })
+            assert status == 200, f"ARAZ-11 balance read failed ({status}, {data})."
+            return data["result"]
+
+        def ledger_of(party):
+            status, data, _ = owner_one.request("/bff/finance/ledger/list", {
+                "businessId": business_one, "partyType": party["type"], "partyId": party["id"], "limit": 100,
+            })
+            assert status == 200, f"ARAZ-11 ledger list failed ({status}, {data})."
+            return data["result"]
+
+        seller = {"type": "PERSON", "id": str(uuid.uuid4()), "displayName": "فروشندهٔ آزمون ARAZ-11"}
+        owner_one.csrf()
+        status, capability_result, _ = owner_one.request("/bff/business/capabilities", {
+            "businessId": business_one, "capabilities": ["SERVICE", "COMMERCE"],
+        }, {"Idempotency-Key": str(uuid.uuid4())})
+        assert status == 200, f"ARAZ-11 capability setup failed ({status}, {capability_result})."
+        item_code = "ARAZ11-ITEM-" + secrets.token_hex(4)
+        status, created_item, _ = owner_one.request("/bff/business/catalog-items/create", {
+            "businessId": business_one,
+            "item": {
+                "itemType": "GOLD", "code": item_code, "unit": "g",
+                "quantityStep": "0.001", "karatLabel": "18", "finenessPerThousand": "750",
+            },
+        }, {"Idempotency-Key": str(uuid.uuid4())})
+        assert status in (200, 201), f"ARAZ-11 catalog item setup failed ({status}, {created_item})."
+        purchase_document = {
+            "businessId": business_one,
+            "documentType": "PURCHASE",
+            "documentReference": "ARAZ11-PURCHASE-" + secrets.token_hex(4),
+            "sourceOrigin": "TEST-ONLY ARAZ-11 local acceptance",
+            "purchaseDate": datetime.now(timezone.utc).date().isoformat(),
+            "itemCode": item_code,
+            "referenceType": None,
+            "referenceCode": None,
+            "quantity": "1.000",
+            "actualWeight": "1.000",
+            "basis": {"type": "TOTAL_AMOUNT", "amount": "10000000"},
+            "currency": "TOMAN",
+            "owner": {"type": "BUSINESS", "id": business_one},
+            "seller": seller,
+        }
+        status, created_document, _ = owner_one.request(
+            "/bff/business/purchase-documents/create", purchase_document,
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status == 201, f"ARAZ-11 purchase document create failed ({status}, {created_document})."
+        document = created_document["document"]
+        document_id = document["documentId"]
+        weight = document["actualWeight"]
+        weight_value = weight.get("value") if isinstance(weight, dict) else weight
+        assert document["seller"]["id"] == seller["id"] and weight_value == "1", (
+            f"ARAZ-11 purchase document did not keep seller and actual weight: {created_document}."
+        )
+        print("ARAZ-11 PURCHASE DOCUMENT PASS: PURCHASE document with seller and actual weight created through BFF.")
+
+        obligation_body = {
+            "businessId": business_one,
+            "source": {"type": "PURCHASE_DOCUMENT", "id": document_id},
+            "obligationKind": "PURCHASE",
+            "party": seller,
+            "currency": "TOMAN",
+            "amount": "10000000",
+            "reason": "آزمون تعهد خرید ARAZ-11",
+        }
+        status, obligation_result, _ = owner_one.request(
+            "/bff/finance/obligations/create", obligation_body,
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status in (200, 201), f"ARAZ-11 obligation create failed ({status}, {obligation_result})."
+        obligation = obligation_result["result"]["obligation"]
+        obligation_id = obligation["obligationId"]
+        assert obligation["obligationKind"] == "PURCHASE" and obligation["direction"] == "PAYABLE", obligation
+        assert obligation["source"] == {"type": "PURCHASE_DOCUMENT", "id": document_id}, obligation
+        status, obligations_list, _ = owner_one.request("/bff/finance/obligations/list", {
+            "businessId": business_one, "partyType": "PERSON", "partyId": seller["id"],
+        })
+        assert status == 200 and any(item["obligationId"] == obligation_id for item in obligations_list["result"]), (
+            f"ARAZ-11 obligation list failed ({status}, {obligations_list})."
+        )
+        opening_balance = balance_of(seller)
+        assert opening_balance["balance"] == "10000000" and opening_balance["balanceIrr"] == "100000000", opening_balance
+        assert opening_balance["payable"] is True and opening_balance["settled"] is False, opening_balance
+        print("ARAZ-11 OBLIGATION PASS: PURCHASE payable obligation for the purchase document increased the seller balance to 10,000,000 TOMAN.")
+
+        def payment_body(amount, *, direction="OUTGOING", document=document_id, party=None, allocation_amount=None):
+            return {
+                "businessId": business_one,
+                "source": {"type": "ARAZ11_ACCEPTANCE", "id": str(uuid.uuid4())},
+                "direction": direction,
+                "purchaseDocumentId": document,
+                "party": party or seller,
+                "currency": "TOMAN",
+                "amount": amount,
+                "allocations": [{"obligationId": obligation_id, "amount": allocation_amount or amount}],
+                "reason": "آزمون پرداخت خرید ARAZ-11",
+            }
+
+        wrong_party = {"type": "PERSON", "id": str(uuid.uuid4()), "displayName": "فروشندهٔ نادرست ARAZ-11"}
+        status, rejected_party, _ = owner_one.request(
+            "/bff/finance/payments/create", payment_body("6000000", party=wrong_party),
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status == 409 and finance_error_code(rejected_party) == "PURCHASE_PAYMENT_PARTY_MISMATCH", (
+            f"ARAZ-11 wrong-seller payment was not refused ({status}, {rejected_party})."
+        )
+        status, rejected_source, _ = owner_one.request(
+            "/bff/finance/payments/create", payment_body("6000000", document=str(uuid.uuid4())),
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status == 409 and finance_error_code(rejected_source) == "PURCHASE_PAYMENT_SOURCE_MISMATCH", (
+            f"ARAZ-11 wrong-document payment was not refused ({status}, {rejected_source})."
+        )
+        print("ARAZ-11 PAYMENT LINK GUARD PASS: wrong seller and wrong purchase document are refused with 409.")
+
+        status, payment_result, _ = owner_one.request(
+            "/bff/finance/payments/create", payment_body("6000000"),
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status in (200, 201), f"ARAZ-11 payment create failed ({status}, {payment_result})."
+        payment = payment_result["result"]["payment"]
+        payment_id = payment["paymentId"]
+        assert payment["status"] == "SUBMITTED" and payment["purchaseDocumentId"] == document_id, payment
+        status, read_payment, _ = owner_one.request("/bff/finance/payments/read", {
+            "businessId": business_one, "paymentId": payment_id,
+        })
+        assert status == 200 and read_payment["result"]["status"] == "SUBMITTED", (
+            f"ARAZ-11 payment read failed ({status}, {read_payment})."
+        )
+        assert balance_of(seller)["balance"] == "10000000", "Submitted payment must not change the balance."
+
+        status, confirm_result, _ = owner_one.request("/bff/finance/payments/confirm", {
+            "businessId": business_one, "paymentId": payment_id, "reason": "تأیید پرداخت آزمون ARAZ-11",
+        }, {"Idempotency-Key": str(uuid.uuid4())})
+        assert status in (200, 201) and confirm_result["result"]["payment"]["status"] == "CONFIRMED", (
+            f"ARAZ-11 payment confirm failed ({status}, {confirm_result})."
+        )
+        settled_balance = balance_of(seller)
+        assert settled_balance["balance"] == "4000000" and settled_balance["balanceIrr"] == "40000000", settled_balance
+        ledger = ledger_of(seller)
+        assert len(ledger) == 2 and {entry["entryKind"] for entry in ledger} == {"OBLIGATION", "PAYMENT"}, (
+            f"ARAZ-11 ledger after confirm is unexpected: {ledger}."
+        )
+        status, payments_list, _ = owner_one.request("/bff/finance/payments/list", {
+            "businessId": business_one, "partyType": "PERSON", "partyId": seller["id"],
+        })
+        assert status == 200 and any(item["paymentId"] == payment_id and item["status"] == "CONFIRMED"
+                                    for item in payments_list["result"]), (
+            f"ARAZ-11 payment list failed ({status}, {payments_list})."
+        )
+        print("ARAZ-11 PAYMENT CONFIRM PASS: OUTGOING payment stayed SUBMITTED without ledger effect, then confirm reduced the seller balance from 10,000,000 to 4,000,000 TOMAN.")
+
+        status, rejected_result, _ = owner_one.request(
+            "/bff/finance/payments/create", payment_body("1000000"),
+            {"Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert status in (200, 201), f"ARAZ-11 reject-path payment create failed ({status}, {rejected_result})."
+        reject_payment_id = rejected_result["result"]["payment"]["paymentId"]
+        status, reject_result, _ = owner_one.request("/bff/finance/payments/reject", {
+            "businessId": business_one, "paymentId": reject_payment_id, "reason": "رد پرداخت آزمون ARAZ-11",
+        }, {"Idempotency-Key": str(uuid.uuid4())})
+        assert status in (200, 201) and reject_result["result"]["payment"]["status"] == "REJECTED", (
+            f"ARAZ-11 payment reject failed ({status}, {reject_result})."
+        )
+        assert balance_of(seller)["balance"] == "4000000", "Rejected payment must not change the balance."
+        assert len(ledger_of(seller)) == 2, "Rejected payment must not add ledger entries."
+        print("ARAZ-11 PAYMENT REJECT PASS: rejected payment left the 4,000,000 TOMAN balance and the ledger unchanged.")
+        print("ARAZ-11 LIVE BFF-TO-FINANCE PASS: purchase document, obligation, party balance, payment link guards, submit/confirm/reject, payment list and ledger all passed through BFF and Finance.")
+        return {"businessIds": [business_one, business_two], "personIds": people}
+
     owner_two = Browser()
     owner_two.login(owner_two_contact, owner_two_password)
     status, data, _ = owner_two.businesses()
@@ -1126,6 +1308,8 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
             "basis": {"type": "TOTAL_AMOUNT", "amount": "10000000"},
             "currency": "TOMAN",
             "owner": {"type": "BUSINESS", "id": business_one},
+            "seller": None,
+            "actualWeight": "1.000",
         }
         document_path = "/bff/business/purchase-documents/create"
         document_key = str(uuid.uuid4())
@@ -1144,6 +1328,8 @@ def business_checks(root, private, tls, env, identity_env, dotnet, owner_one_ema
         purchase = {
             **purchase_document, "documentType": "PURCHASE", "documentReference": "TEST-PURCHASE-0001",
             "currency": "IRR", "basis": {"type": "UNIT_PRICE", "amount": "7500000"}, "quantity": "2.500",
+            "actualWeight": "2.500",
+            "seller": {"type": "PERSON", "id": str(uuid.uuid4()), "displayName": "فروشندهٔ آزمون K03"},
         }
         status, purchased, _ = owner_one.request(document_path, purchase, {"Idempotency-Key": str(uuid.uuid4())})
         assert status == 201, f"K03 PURCHASE create failed ({status}, {purchased})."

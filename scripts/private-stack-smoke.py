@@ -86,8 +86,9 @@ def run():
         contact = secrets.token_hex(12) + '@example.test'
         password = secrets.token_urlsafe(24)
         flow = secrets.token_urlsafe(32)
-        assert request('/bff/register', {'flowId': flow, 'email': contact,
-                                       'password': password, 'displayName': 'Private workspace test'})[0] == 202
+        assert request('/bff/register', {'flowId': flow, 'username': 'priv' + secrets.token_hex(8),
+                                       'email': contact, 'password': password,
+                                       'displayName': 'Private workspace test'})[0] == 202
         proof = {'flowId': flow, 'code': stack.inbox('registration', contact,
                   query_runner=(lambda sql: wrapper.query(stack.load(), sql)) if BUNDLE else None)}
         print('Private acceptance phase: registration requested; local inbox available.', flush=True)

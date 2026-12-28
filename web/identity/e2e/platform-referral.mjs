@@ -73,6 +73,7 @@ async function register(mobile, password, token, startedEvent) {
   const flowId = randomBytes(32).toString('base64url');
   const start = await post('/bff/register', {
     flowId,
+    username: 'ref' + randomBytes(8).toString('hex'),
     mobile,
     password,
     displayName: 'Araz referral acceptance fixture',

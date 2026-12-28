@@ -64,6 +64,8 @@ builder.Services.AddSingleton<InventoryWriteHttp>();
 builder.Services.AddScoped<BrowserInventoryWrite>();
 builder.Services.AddSingleton<CommerceCatalogHttp>();
 builder.Services.AddScoped<BrowserCommerceCatalog>();
+builder.Services.AddSingleton<FinanceHttp>();
+builder.Services.AddScoped<BrowserFinance>();
 builder.Services.AddSingleton<IdentityRegistrationHttp>();
 builder.Services.AddScoped<BrowserRegistration>();
 builder.Services.AddSingleton<GrowthPlatformReferralHttp>();
@@ -117,7 +119,10 @@ app.MapGet("/bff/preview-capabilities", () => Results.Ok(new
     commerceCatalogEnabled = configuration.CommerceCatalogEnabled,
     tradingEnabled = configuration.TradingManualRatesEnabled,
     businessCustomerAdminEnabled = configuration.BusinessReadEnabled,
-    purchaseDocumentsEnabled = configuration.CommerceCatalogEnabled
+    purchaseDocumentsEnabled = configuration.CommerceCatalogEnabled,
+    purchaseReceiptsEnabled = configuration.InventoryWriteEnabled,
+    financePaymentsEnabled = configuration.FinanceEnabled,
+    counterpartyBalanceEnabled = configuration.FinanceEnabled
 }));
 if (configuration.ArazWebRoot is { } arazWebRoot)
 {
