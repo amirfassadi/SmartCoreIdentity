@@ -14,7 +14,7 @@ for schema in doc['components']['schemas'].values():Draft202012Validator.check_s
 flow='A'*43
 headers={'Content-Type':'application/json','Origin':'https://localhost:7443','X-CSRF-Token':'A'*32,
          'Cookie':'__Host-smartcore-antiforgery='+ 'A'*64+'; __Host-smartcore-registration='+ 'B'*64}
-start={'flowId':flow,'email':'new@example.test','password':'private test password','displayName':'Test'}
+start={'flowId':flow,'email':'new@example.test','password':'private test password','displayName':'Test','username':'testuser'}
 for path in paths:
     body=start if path=='/bff/register' else {'flowId':flow} if path.endswith('resend') else {'flowId':flow,'code':'123456'}
     if path.endswith('complete'):body['newPassword']='new private test password'

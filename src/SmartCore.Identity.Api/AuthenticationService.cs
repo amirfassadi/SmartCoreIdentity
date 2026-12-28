@@ -7,7 +7,7 @@ namespace SmartCore.Identity;
 
 public sealed record LoginRequest(string? Email,string? Mobile,string Password);
 public sealed record RefreshRequest([property:JsonRequired] string RefreshToken,[property:JsonRequired] bool Foreground);
-public sealed record SelfPerson(Guid PersonId,string DisplayName,string? Email,string? Mobile,string Status,bool RecoveryEnrollmentRequired);
+public sealed record SelfPerson(Guid PersonId,string DisplayName,string? Username,string? Email,string? Mobile,string Status,bool RecoveryEnrollmentRequired);
 public sealed record LoginResult(SelfPerson Person,SessionTokens Session);
 
 public sealed class AuthenticationService(Database db,Secrets secrets,TimeProvider clock,IAuthenticationIssuanceGate gate,
@@ -18,6 +18,7 @@ public sealed class AuthenticationService(Database db,Secrets secrets,TimeProvid
     private const string Dummy="$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     private static ApiError Denied()=>new(401,"UNAUTHORIZED");
     private static SelfPerson Person(Row row)=>new(row.Get<Guid>("id"),row.Get<string>("display_name"),
+        row.Has("username")?row.Get<string>("username"):null,
         row.Get<string>("contact_kind")=="email"?row.Get<string>("contact"):null,
         row.Get<string>("contact_kind")=="mobile"?row.Get<string>("contact"):null,row.Get<string>("status"),row.Get<bool>("recovery_required"));
     private static Task<Row?> Evidence(NpgsqlConnection c,Guid person)=>c.One("""

@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace SmartCore.Identity;
 
 public sealed record StartRegistration(string? Email, string? Mobile, string Password, string DisplayName, string BindingSecret,
-    string? PlatformReferralToken = null);
+    string? PlatformReferralToken = null, string? Username = null);
 public sealed record VerifyRegistration(string VerificationSessionId, string Code, string BindingSecret);
 public sealed record PlatformReferralAcceptRequest(string Token);
 public sealed record ResendVerification(string VerificationSessionId, string BindingSecret);
@@ -39,13 +39,23 @@ public static class Input
         }
         catch (FormatException) { return false; }
     }
-    public static (string Kind, string Contact) Validate(StartRegistration request, string idempotencyKey)
+    public static (string Kind, string Contact, string? Username) Validate(StartRegistration request, string idempotencyKey)
     {
         Require(Id(idempotencyKey) && Secret(request.BindingSecret));
         Require(request.Password is { Length: >= 15 and <= 128 });
         Require(!string.IsNullOrWhiteSpace(request.DisplayName) && request.DisplayName.Length <= 100);
         Require(request.PlatformReferralToken is null || PlatformReferralToken(request.PlatformReferralToken));
-        return Contact(request.Email,request.Mobile);
+        var contact = Contact(request.Email, request.Mobile);
+        var username = request.Username is null ? null : NormalizeUsername(request.Username);
+        return (contact.Kind, contact.Contact, username);
+    }
+    public static string NormalizeUsername(string value)
+    {
+        Require(!string.IsNullOrWhiteSpace(value));
+        var normalized = value.Trim().ToLowerInvariant();
+        Require(normalized.Length >= 3 && normalized.Length <= 32);
+        Require(Regex.IsMatch(normalized, @"\A[a-z0-9_.-]+\z"));
+        return normalized;
     }
     public static (string Kind,string Contact) Contact(string? emailInput,string? mobileInput)
     {

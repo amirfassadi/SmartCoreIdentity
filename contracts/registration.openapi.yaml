@@ -361,6 +361,13 @@ components:
     StartRegistration:
       type: object
       properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          pattern: ^[a-z0-9_.-]+$
+          description: Optional here for legacy trusted-API callers. The browser BFF
+            requires it for every new signup. Stored lowercase and unique.
         email:
           type: string
           format: email

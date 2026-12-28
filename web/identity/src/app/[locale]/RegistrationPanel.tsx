@@ -38,9 +38,13 @@ export default function RegistrationPanel({onSignIn}: {onSignIn: () => void}) {
     try {
       flow.current ??= newFlow(); const flowId = flow.current;
       if (stage === 'Start') {
-        const contact = String(data.get('contact') ?? '').trim();
-        const fields = {flowId, password: String(data.get('password') ?? ''), displayName: String(data.get('displayName') ?? '')};
-        const value = await post('/bff/register', contact.includes('@') ? {...fields, email: contact} : {...fields, mobile: contact});
+        const email = String(data.get('email') ?? '').trim();
+        const username = String(data.get('username') ?? '').trim();
+        const password = String(data.get('password') ?? '');
+        if (password !== String(data.get('confirmPassword') ?? '')) { setError('VALIDATION_FAILED'); return; }
+        // Display name is an independent field on the wire; new browser signup uses the username.
+        const fields = {flowId, password, displayName: username, username};
+        const value = await post('/bff/register', {...fields, email});
         if (!active.current) return;
         setExpires(Date.parse(value.expiresAt)); setResendAt(Date.now() + value.resendAfterSeconds * 1000); setStage(value.status); form.reset();
       } else {
@@ -80,7 +84,7 @@ export default function RegistrationPanel({onSignIn}: {onSignIn: () => void}) {
   function restart() {if (blocked) return; flow.current = undefined; setStage('Start'); setExpires(0); setOutcome(''); setError('');}
   const input = 'rounded-lg border border-slate-300 px-3 py-2';
   const button = 'rounded-lg bg-teal-800 px-4 py-3 font-semibold text-white disabled:opacity-50';
-  const known = ['VALIDATION_FAILED','VERIFICATION_FAILED','REGISTRATION_FLOW_EXPIRED','IDEMPOTENCY_CONFLICT','SESSION_ALREADY_ACTIVE','CSRF_REJECTED','ORIGIN_REJECTED','RATE_LIMITED','BFF_UNAVAILABLE'];
+  const known = ['VALIDATION_FAILED','VERIFICATION_FAILED','REGISTRATION_FLOW_EXPIRED','IDEMPOTENCY_CONFLICT','SESSION_ALREADY_ACTIVE','CSRF_REJECTED','ORIGIN_REJECTED','RATE_LIMITED','BFF_UNAVAILABLE','USERNAME_UNAVAILABLE'];
   return <section data-testid="registration" aria-busy={busy} className="grid gap-4">
     <h2 className="text-xl font-semibold">{t('title')}</h2>
     <ol className="registration-steps" aria-label={t('title')}>
@@ -94,9 +98,10 @@ export default function RegistrationPanel({onSignIn}: {onSignIn: () => void}) {
     {expired && stage !== 'Ready' && stage !== 'SignInRequired' && <p role="status">{t('expired')}</p>}
     {stage !== 'Ready' && stage !== 'SignInRequired' && <form key={stage === 'Start' ? 'start' : stage === 'AwaitingSetup' || outcome ? 'complete' : stage === 'SetupRequired' ? 'setup' : 'verify'} onSubmit={action} className="grid gap-4">
       {stage === 'Start' ? <>
-        <label className="grid gap-2">{t('displayName')}<input name="displayName" autoComplete="name" required maxLength={100} className={input} /></label>
-        <label className="grid gap-2">{t('contact')}<input name="contact" autoComplete="username" autoCapitalize="none" spellCheck={false} required maxLength={254} dir="ltr" className={input} /></label>
-        <PasswordField name="password" label={t('password')} autoComplete="new-password" minLength={15}/><p className="password-hint">{t('passwordHint')}</p>
+        <label className="grid gap-2">{t('username')}<input name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} required minLength={3} maxLength={32} pattern="[A-Za-z0-9_.\-]+" dir="ltr" className={input} /></label>
+        <label className="grid gap-2">{t('email')}<input name="email" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254} dir="ltr" className={input} /></label>
+        <PasswordField name="password" label={t('password')} autoComplete="new-password" minLength={15}/>
+        <PasswordField name="confirmPassword" label={t('confirmPassword')} autoComplete="new-password" minLength={15}/><p className="password-hint">{t('passwordHint')}</p>
       </> : <>
         <label className="grid gap-2">{stage === 'SetupRequired' ? t('originalCode') : t('code')}<input name="code" inputMode="numeric" autoComplete="one-time-code" required minLength={6} maxLength={6} pattern="[0-9۰-۹٠-٩]{6}" dir="ltr" className={`${input} otp-field`} /></label>
         {(stage === 'AwaitingSetup' || outcome) && <PasswordField name="newPassword" label={t('password')} autoComplete="new-password" minLength={15}/>}

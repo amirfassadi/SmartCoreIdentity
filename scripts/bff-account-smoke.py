@@ -281,6 +281,7 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
                 'BUSINESS_INVITATION_ISSUANCE_ENABLED':'true',
                 'BUSINESS_CUSTOMER_INTRODUCER_READ_ENABLED':'true',
                 'BUSINESS_CUSTOMER_INTRODUCER_APPROVAL_ENABLED':'true' if growth_e2e else 'false',
+                'BUSINESS_CUSTOMER_ADMIN_ENABLED':'true',
                 'BUSINESS_CAPABILITY_CONFIGURATION_ENABLED':'true',
                 **({
                     'BUSINESS_GROWTH_DELIVERY_ENABLED':'true',
@@ -314,7 +315,23 @@ with tempfile.TemporaryDirectory(prefix='smartcore-bff-host-') as scratch:
                     process.terminate()
                     process.wait(timeout=10)
 
-            business_control = {'start':start_business,'stop':stop_business}
+            def stop_commerce():
+                process = commerce_process_holder['process']
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=10)
+
+            def start_commerce():
+                start_private_host(
+                    commerce_env, Path('src/http/commerceInventoryReferenceHost.js'),
+                    Path(os.environ['SMARTCORE_COMMERCE_HOST_CWD']), commerce_process_holder,
+                    commerce_port_value, 'Commerce inventory-reference',
+                )
+
+            business_control = {
+                'start':start_business,'stop':stop_business,
+                'commerce_stop':stop_commerce,'commerce_start':start_commerce,
+            }
             if inventory_e2e:
                 commerce_env = process_environment({
                     'COMMERCE_ENVIRONMENT':'Testing',

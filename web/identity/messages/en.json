@@ -20,6 +20,7 @@
   "Account": {
     "login": "Sign in",
     "logout": "Sign out",
+    "username": "Username",
     "contact": "Email or Iranian mobile number",
     "password": "Password",
     "waiting": "Please wait…",
@@ -64,6 +65,9 @@
   "Registration": {
     "title": "Create an account",
     "displayName": "Your name",
+    "username": "Username",
+    "email": "Email",
+    "confirmPassword": "Confirm password",
     "contact": "Email or Iranian mobile number",
     "password": "Password (15–128 characters)",
     "code": "Verification code",
@@ -99,6 +103,7 @@
       "ORIGIN_REJECTED": "This request could not be verified.",
       "RATE_LIMITED": "Please wait before trying again.",
       "BFF_UNAVAILABLE": "The service is temporarily unavailable. You can retry the same request later.",
+      "USERNAME_UNAVAILABLE": "This username is already taken. Choose another one.",
       "UNKNOWN": "The request could not be completed."
     },
     "intro": "Create your personal account. You will verify your contact in the next step.",

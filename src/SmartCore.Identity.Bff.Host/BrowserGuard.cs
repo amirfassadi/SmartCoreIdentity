@@ -295,6 +295,10 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
                 or "/bff/business/customers/introducer-rejection"
                 or "/bff/business/customers/introductions"
                 or "/bff/business/customers/relationship-status"
+                or "/bff/business/customers/list" or "/bff/business/customers/detail"
+                or "/bff/business/customers/trade-access"
+                or "/bff/business/purchase-documents/create" or "/bff/business/purchase-documents/list"
+                or "/bff/business/purchase-documents/read"
                 or "/bff/business/catalog-items/create" or "/bff/business/catalog-items/read"
                 or "/bff/business/purchase-references/create" or "/bff/business/purchase-references/read"
                 or "/bff/business/purchase-references/history"
@@ -909,12 +913,16 @@ public sealed class BrowserGuard(HostConfiguration configuration, IAntiforgery a
         if (names.Distinct(StringComparer.Ordinal).Count() != names.Length
             || !body.TryGetProperty("flowId", out var flow) || flow.ValueKind != JsonValueKind.String || !Input.Secret(flow.GetString())) return false;
         if (path == "/bff/register") {
-            if (names.Length is not (4 or 5)
-                || names.Any(n => n is not ("flowId" or "email" or "mobile" or "password" or "displayName" or "platformReferralToken"))
+            // Username is mandatory for every new browser signup; legacy trusted-API users may omit it.
+            if (names.Length is not (5 or 6)
+                || names.Any(n => n is not ("flowId" or "email" or "mobile" or "password" or "displayName" or "username" or "platformReferralToken"))
                 || !body.TryGetProperty("displayName", out var name) || name.ValueKind != JsonValueKind.String
                 || name.GetString() is not {Length: >=1 and <=100} display || string.IsNullOrWhiteSpace(display)
                 || !body.TryGetProperty("password", out var password) || password.ValueKind != JsonValueKind.String
                 || password.GetString() is not {Length: >=15 and <=128}) return false;
+            if (!body.TryGetProperty("username", out var usernameProperty)
+                || usernameProperty.ValueKind != JsonValueKind.String
+                || usernameProperty.GetString() is not {Length: >=3 and <=32}) return false;
             if (body.TryGetProperty("platformReferralToken", out var referral)
                 && (referral.ValueKind != JsonValueKind.String
                     || !Input.PlatformReferralToken(referral.GetString()))) return false;

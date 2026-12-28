@@ -7,7 +7,7 @@ public sealed class BrowserAccounts(BffRefresh core, IdentityAccountHttp identit
 {
     // Always construct the browser DTO explicitly: trusted token/profile records are never serialized.
     private static object Profile(SelfPerson person) => new {person = new {
-        person.DisplayName, person.Email, person.Mobile, person.Status, person.RecoveryEnrollmentRequired
+        person.DisplayName, person.Username, person.Email, person.Mobile, person.Status, person.RecoveryEnrollmentRequired
     }};
     public async Task Handle(HttpContext context, string path)
     {

@@ -16,6 +16,8 @@ const browser=await chromium.launch({
   args:[`--ignore-certificate-errors-spki-list=${spki}`],
 });
 const context=await browser.newContext({baseURL:arazOrigin,ignoreHTTPSErrors:false});
+// Browser signup is email-only with a separate username; the display name is derived by the panel.
+const username='pw'+Date.now();
 let stage='private registration shell';
 const deadline=setTimeout(()=>{process.stdout.write(JSON.stringify({event:'failed',stage:'deadline'})+'\n');process.exit(1);},90000);deadline.unref();
 try {
@@ -29,15 +31,17 @@ try {
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.locator('html').getAttribute('dir'),'rtl');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await panel.locator('input[name=displayName]').fill('آزمون ثبت‌نام');
-  await panel.locator('input[name=contact]').fill(fixture.email);
+  await panel.locator('input[name=username]').fill(username);
+  await panel.locator('input[name=email]').fill(fixture.email);
   await panel.locator('input[name=password]').fill(fixture.password);
+  await panel.locator('input[name=confirmPassword]').fill(fixture.password);
   stage='lost start response and explicit retry';
   await page.evaluate(()=>{
     const native=fetch.bind(window);let lost=false;
     window.fetch=async(input,options)=>{
       const response=await native(input,options);
-      if(input==='/bff/register' && response.status===202 && !lost){lost=true;throw new Error('Fixture lost response');}
+      const requestUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      if(requestUrl.endsWith('/bff/register') && response.status===202 && !lost){lost=true;throw new Error('Fixture lost response');}
       return response;
     };
   });
@@ -72,6 +76,7 @@ try {
   await page.locator('input[name=contact]').fill(fixture.email);await page.locator('input[name=password]').fill(fixture.password);
   stage='independent English login';
   await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByTestId('profile').waitFor();
+  assert.equal(await page.getByTestId('account-username').textContent(),username,'Profile shows the signup username');
   stage='proof isolation and CSP';
   const stored=await page.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage}));
   for(const value of [fixture.email,fixture.password,otp.code])assert(!stored.includes(value),'No private registration material in browser storage');

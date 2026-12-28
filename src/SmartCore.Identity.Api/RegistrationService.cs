@@ -8,12 +8,12 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
 {
     public async Task<VerificationPending> Start(StartRegistration request, string key)
     {
-        var (kind, contact) = Input.Validate(request, key);
+        var (kind, contact, username) = Input.Validate(request, key);
         if (request.PlatformReferralToken is not null && growthPlatformId is null)
             throw new ApiError(503, "PLATFORM_REFERRAL_UNAVAILABLE");
         var now = Timestamps.Now(clock);
         var fingerprint = secrets.Mac("start", kind, contact, request.DisplayName.Trim(), request.Password,
-            request.BindingSecret, request.PlatformReferralToken ?? "");
+            request.BindingSecret, request.PlatformReferralToken ?? "", username ?? "");
         await using var connection = await db.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await connection.Execute("SELECT pg_advisory_xact_lock(hashtextextended(@key,0))", ("key", "start:" + key));
@@ -34,12 +34,13 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
         var hash = await Secrets.HashPassword(request.Password);
         await connection.Execute("""
             INSERT INTO verification_sessions(id,idempotency_key,request_mac,binding_mac,code_mac,contact_kind,contact,
-              display_name,sealed_password,expires_at,created_at,last_sent_at,
+              display_name,username,sealed_password,expires_at,created_at,last_sent_at,
               referral_token_digest,sealed_growth_referral_token)
-            VALUES(@id,@key,@request,@binding,@code,@kind,@contact,@name,@password,@expiry,@now,@now,
+            VALUES(@id,@key,@request,@binding,@code,@kind,@contact,@name,@username,@password,@expiry,@now,@now,
               @referralDigest,@sealedReferral)
             """,("id",id),("key",key),("request",fingerprint),("binding",secrets.Mac("binding",id,request.BindingSecret)),
             ("code",secrets.Mac("otp",id,code)),("kind",kind),("contact",contact),("name",request.DisplayName.Trim()),
+            ("username",username),
             ("password",secrets.Seal(hash,"verification:"+id)),("expiry",expiry),("now",now),
             ("referralDigest",request.PlatformReferralToken is null ? null : SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(request.PlatformReferralToken))),
             ("sealedReferral",request.PlatformReferralToken is null ? null
@@ -93,6 +94,7 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
             return (existing,false);
         }
         var contact = row.Get<string>("contact");
+        var username = row.Has("username") ? row.Get<string>("username") : null;
         await connection.Execute("SELECT pg_advisory_xact_lock(hashtextextended(@key,0))",("key","ownership:" + contact));
         now = Timestamps.Now(clock);
         Input.Require(row.Time("expires_at") > now,"VERIFICATION_FAILED",400);
@@ -109,12 +111,18 @@ public sealed class RegistrationService(Database db, Secrets secrets, TimeProvid
             await transaction.CommitAsync();
             throw new ApiError(409,"CONTACT_UNAVAILABLE") {NextAction=person.Get<string>("status")=="PendingCredential"?"RequestSetup":"SignIn"};
         }
+        if (username is not null)
+        {
+            await connection.Execute("SELECT pg_advisory_xact_lock(hashtextextended(@key,0))",("key","username:"+username));
+            var existingUsername = await connection.One("SELECT id FROM persons WHERE lower(username)=lower(@u)",("u",username));
+            if (existingUsername is not null) throw new ApiError(409,"USERNAME_UNAVAILABLE");
+        }
         var registrationId=Guid.NewGuid(); var personId=Guid.NewGuid(); var organizationId=Guid.NewGuid(); var membershipId=Guid.NewGuid();
         var name=row.Get<string>("display_name");
         // Re-encrypt with the new owner's AAD before the atomic reference transfer.
         var material = secrets.Seal(secrets.Open(row.Get<byte[]>("sealed_password"),"verification:"+request.VerificationSessionId),"registration:"+registrationId);
-        await connection.Execute("INSERT INTO persons VALUES(@id,@kind,@contact,@name,'Active',@now)",
-            ("id",personId),("kind",row.Get<string>("contact_kind")),("contact",contact),("name",name),("now",now));
+        await connection.Execute("INSERT INTO persons(id,contact_kind,contact,display_name,username,status,created_at) VALUES(@id,@kind,@contact,@name,@username,'Active',@now)",
+            ("id",personId),("kind",row.Get<string>("contact_kind")),("contact",contact),("name",name),("username",username),("now",now));
         await connection.Execute("INSERT INTO organizations VALUES(@id,@name,'Personal','Active')",("id",organizationId),("name",name));
         await connection.Execute("INSERT INTO memberships VALUES(@id,@person,@organization,'Owner','Active')",("id",membershipId),("person",personId),("organization",organizationId));
         await connection.Execute("""

@@ -309,7 +309,15 @@ components:
       - password
       - flowId
       - displayName
+      - username
       properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 32
+          pattern: ^[A-Za-z0-9_.-]+$
+          description: Mandatory for new browser signups. Trimmed and stored lowercase;
+            unique across persons. Never used as the display name.
         email:
           type: string
           minLength: 3
@@ -503,6 +511,7 @@ components:
           enum:
           - IDEMPOTENCY_CONFLICT
           - SESSION_ALREADY_ACTIVE
+          - USERNAME_UNAVAILABLE
     RegistrationRateError:
       type: object
       additionalProperties: false
